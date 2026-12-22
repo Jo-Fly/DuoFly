@@ -1,0 +1,29 @@
+# Beispiel-Screenshots sind privat und gehören nicht ins öffentliche Repo
+/Bilder Beispiele/
+/DuoFly-Beispiele/
+
+# Gradle und Android-Build
+.gradle/
+.kotlin/
+build/
+local.properties
+*.apk
+*.aab
+*.ap_
+*.dex
+output-metadata.json
+
+# Android Studio
+.idea/
+*.iml
+captures/
+.externalNativeBuild/
+.cxx/
+
+# Schlüssel
+*.jks
+*.keystore
+
+# Betriebssystem
+.DS_Store
+Thumbs.db

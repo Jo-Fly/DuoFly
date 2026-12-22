@@ -99,7 +99,7 @@ class InboxViewModel(private val app: AppContainer) : ViewModel() {
         app.scope.launch {
             val outcome = action()
             undoable = before.filter { it.id in outcome.done }
-            if (outcome.failed > 0) app.messages.show("${images(outcome.failed)} ließ sich nicht verschieben")
+            if (outcome.failed > 0) app.messages.show("${images(outcome.failed)} ließ${if (outcome.failed > 1) "en" else ""} sich nicht verschieben")
         }
     }
 }

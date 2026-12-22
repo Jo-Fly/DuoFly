@@ -20,9 +20,9 @@ class ShotActions(private val app: AppContainer) {
 
     fun ignore(ids: List<Long>) = act(ids, { "${images(it)} aussortiert" }) { library.ignore(ids) }
 
-    fun restore(ids: List<Long>) = report({ "${images(it)} wiederhergestellt" }) { library.restore(ids) }
+    fun restore(ids: List<Long>) = report(ids, { "${images(it)} wiederhergestellt" }) { library.restore(ids) }
 
-    fun deleteForever(ids: List<Long>) = report({ "${images(it)} endgültig gelöscht" }) { library.deleteForever(ids) }
+    fun deleteForever(ids: List<Long>) = report(ids, { "${images(it)} endgültig gelöscht" }) { library.deleteForever(ids) }
 
     fun rename(id: Long, name: String) =
         act(listOf(id), { "Umbenannt" }) { if (library.rename(id, name)) Outcome(listOf(id), 0) else Outcome(emptyList(), 1) }
@@ -44,15 +44,22 @@ class ShotActions(private val app: AppContainer) {
 
     private fun act(ids: List<Long>, text: (Int) -> String, action: suspend () -> Outcome) {
         app.scope.launch {
-            if (ids.size > MANY) app.messages.show("Das dauert einen Moment …")
+            askForPatience(ids)
             val before = ids.chunked(500).flatMap { app.db.shots().byIds(it) }
             val outcome = action()
             tell(outcome, text) { library.putBack(before) }
         }
     }
 
-    private fun report(text: (Int) -> String, action: suspend () -> Outcome) {
-        app.scope.launch { tell(action(), text, undo = null) }
+    private fun report(ids: List<Long>, text: (Int) -> String, action: suspend () -> Outcome) {
+        app.scope.launch {
+            askForPatience(ids)
+            tell(action(), text, undo = null)
+        }
+    }
+
+    private fun askForPatience(ids: List<Long>) {
+        if (ids.size > MANY) app.messages.show("Das dauert einen Moment …")
     }
 
     private fun tell(outcome: Outcome, text: (Int) -> String, undo: (suspend () -> Unit)?) {

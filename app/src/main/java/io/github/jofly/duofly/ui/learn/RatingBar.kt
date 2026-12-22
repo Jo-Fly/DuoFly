@@ -11,6 +11,7 @@ import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.RowScope
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
@@ -28,6 +29,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalHapticFeedback
@@ -120,7 +122,7 @@ fun RatingBar(
 private val BAR_HEIGHT = 68.dp
 
 @Composable
-private fun androidx.compose.foundation.layout.RowScope.Segment(
+private fun RowScope.Segment(
     rating: Int,
     pressed: Int?,
     isLast: Boolean,
@@ -137,7 +139,7 @@ private fun androidx.compose.foundation.layout.RowScope.Segment(
         if (isPressed) BAR_HEIGHT else 34.dp + 3.dp * (rating - 1),
         MaterialTheme.motionScheme.fastSpatialSpec(), label = "Höhe",
     )
-    val effects = MaterialTheme.motionScheme.fastEffectsSpec<androidx.compose.ui.graphics.Color>()
+    val effects = MaterialTheme.motionScheme.fastEffectsSpec<Color>()
     val container by animateColorAsState(if (isFilled) colors.vivid(rating) else colors.calm(rating), effects, label = "Fläche")
     val content by animateColorAsState(if (isFilled) colors.onVivid else colors.onCalm(rating), effects, label = "Zahl")
     val shape = RoundedCornerShape(12.dp)

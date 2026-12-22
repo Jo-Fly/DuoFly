@@ -27,6 +27,7 @@ import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.liveRegion
 import androidx.compose.ui.semantics.LiveRegionMode
 import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
 import io.github.jofly.duofly.ui.IconAction
 import io.github.jofly.duofly.ui.Icons
@@ -56,7 +57,7 @@ class SelectionAction(val icon: ImageVector, val label: String, val onClick: () 
 /** Schwebende Leiste mit dem, was man mit der Auswahl tun kann. */
 @Composable
 fun SelectionToolbar(isVisible: Boolean, actions: List<SelectionAction>, modifier: Modifier = Modifier) {
-    val spatial = MaterialTheme.motionScheme.defaultSpatialSpec<androidx.compose.ui.unit.IntOffset>()
+    val spatial = MaterialTheme.motionScheme.defaultSpatialSpec<IntOffset>()
     val effects = MaterialTheme.motionScheme.defaultEffectsSpec<Float>()
     AnimatedVisibility(
         isVisible, modifier,

@@ -2,7 +2,9 @@
 
 Android-App zum Lernen mit eigenen Duolingo-Screenshots. Sie sortiert die Bilder nach Sprache, merkt sich in jeder Sprache die Stelle und zeigt öfter, was noch wackelt.
 
-Sprachen: Englisch, Russisch, Ukrainisch, Griechisch, Latein, Tschechisch, Französisch, Italienisch, Spanisch. Läuft ab Android 7.0.
+Sprachen: Englisch, Russisch, Ukrainisch, Griechisch, Latein, Tschechisch, Französisch, Italienisch, Spanisch.
+
+Gemacht und geprüft für Android 17. Installieren lässt sie sich ab Android 7.0, dort wird aber nicht mehr getestet.
 
 ## Was sie kann
 

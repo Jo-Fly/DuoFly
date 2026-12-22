@@ -11,6 +11,7 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.selection.toggleable
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
@@ -46,7 +47,9 @@ import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.TextRange
@@ -143,7 +146,8 @@ private fun describe(count: LanguageCount?): String = when {
 @Composable
 fun PositionButton(view: LearnView, onClick: () -> Unit, modifier: Modifier = Modifier) {
     val isWeak = view.mode == LearnMode.WEAK
-    val spoken = if (isWeak) "Übt ${view.weak} schwache Bilder" else "Bild ${view.rank} von ${view.total}"
+    val weakLabel = if (view.weak == 1) "schwaches" else "schwache"
+    val spoken = if (isWeak) "Übt ${view.weak} $weakLabel ${if (view.weak == 1) "Bild" else "Bilder"}" else "Bild ${view.rank} von ${view.total}"
     Surface(
         onClick = onClick,
         modifier = modifier.semantics { contentDescription = "$spoken, Stelle ändern" },
@@ -157,7 +161,7 @@ fun PositionButton(view: LearnView, onClick: () -> Unit, modifier: Modifier = Mo
                 maxLines = 1,
             )
             Text(
-                if (isWeak) "schwache" else "von ${view.total.grouped()}",
+                if (isWeak) weakLabel else "von ${view.total.grouped()}",
                 style = MaterialTheme.typography.labelSmall.copy(fontFeatureSettings = "tnum"),
                 color = if (isWeak) MaterialTheme.colorScheme.onTertiaryContainer else MaterialTheme.colorScheme.onSurfaceVariant,
                 maxLines = 1,
@@ -219,22 +223,20 @@ fun PositionSheet(view: LearnView, onJump: (Int) -> Unit, onMode: (LearnMode) ->
             verticalArrangement = Arrangement.spacedBy(16.dp),
         ) {
             Text("Wo weiter?", style = MaterialTheme.typography.headlineSmallEmphasized)
-            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-                OutlinedTextField(
-                    value = typed,
-                    onValueChange = { new ->
-                        val digits = new.text.filter { it.isDigit() }.take(6)
-                        typed = if (digits == new.text) new else TextFieldValue(digits, TextRange(digits.length))
-                        digits.toIntOrNull()?.let { target = it.coerceIn(1, view.total) }
-                    },
-                    modifier = Modifier.weight(1f),
-                    label = { Text("Bild") },
-                    suffix = { Text("von ${view.total.grouped()}") },
-                    singleLine = true,
-                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number, imeAction = ImeAction.Go),
-                    keyboardActions = KeyboardActions(onGo = { onJump(target); close() }),
-                )
-            }
+            OutlinedTextField(
+                value = typed,
+                onValueChange = { new ->
+                    val digits = new.text.filter { it.isDigit() }.take(6)
+                    typed = if (digits == new.text) new else TextFieldValue(digits, TextRange(digits.length))
+                    digits.toIntOrNull()?.let { target = it.coerceIn(1, view.total) }
+                },
+                modifier = Modifier.fillMaxWidth(),
+                label = { Text("Bild") },
+                suffix = { Text("von ${view.total.grouped()}") },
+                singleLine = true,
+                keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number, imeAction = ImeAction.Go),
+                keyboardActions = KeyboardActions(onGo = { onJump(target); close() }),
+            )
             if (view.total > 1) Slider(
                 value = target.toFloat(),
                 onValueChange = {
@@ -248,8 +250,16 @@ fun PositionSheet(view: LearnView, onJump: (Int) -> Unit, onMode: (LearnMode) ->
             }
             HorizontalDivider()
             val isWeak = view.mode == LearnMode.WEAK
+            val canSwitch = isWeak || view.weak > 0
             Row(
-                Modifier.fillMaxWidth(),
+                Modifier
+                    .fillMaxWidth()
+                    .clip(MaterialTheme.shapes.medium)
+                    .toggleable(isWeak, enabled = canSwitch, role = Role.Switch) {
+                        onMode(if (it) LearnMode.WEAK else LearnMode.ALL)
+                        close()
+                    }
+                    .padding(vertical = 8.dp),
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(16.dp),
             ) {
@@ -261,14 +271,7 @@ fun PositionSheet(view: LearnView, onJump: (Int) -> Unit, onMode: (LearnMode) ->
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                     )
                 }
-                Switch(
-                    checked = isWeak,
-                    enabled = isWeak || view.weak > 0,
-                    onCheckedChange = {
-                        onMode(if (it) LearnMode.WEAK else LearnMode.ALL)
-                        close()
-                    },
-                )
+                Switch(isWeak, onCheckedChange = null, enabled = canSwitch)
             }
         }
     }

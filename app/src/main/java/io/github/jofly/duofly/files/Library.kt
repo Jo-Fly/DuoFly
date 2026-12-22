@@ -1,0 +1,258 @@
+package io.github.jofly.duofly.files
+
+import androidx.room.withTransaction
+import io.github.jofly.duofly.data.DuoDatabase
+import io.github.jofly.duofly.data.Language
+import io.github.jofly.duofly.data.Shot
+import io.github.jofly.duofly.data.ShotStatus
+import io.github.jofly.duofly.recognize.TextKey
+import java.io.File
+import java.io.IOException
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
+import kotlinx.coroutines.withContext
+
+/** Wie eine Dateiaktion ausging; bei mehreren Bildern können einzelne scheitern. */
+data class Outcome(val done: List<Long>, val failed: Int) {
+    companion object {
+        val NOTHING = Outcome(emptyList(), 0)
+    }
+}
+
+/**
+ * Alle Dateiaktionen. Datei und Datenbank ändern sich immer gemeinsam: zuerst die Datei, dann der
+ * Eintrag. Bricht die App dazwischen ab, findet der nächste Abgleich das Bild am neuen Ort wieder.
+ */
+class Library(
+    private val db: DuoDatabase,
+    private val folders: ScreenshotFolders,
+    /** Meldet geänderte Dateien der Galerie. */
+    private val announce: (List<File>) -> Unit = {},
+    private val clock: () -> Long = System::currentTimeMillis,
+) {
+    private val shots = db.shots()
+    private val lock = Mutex()
+
+    /** Führt [block] aus, während keine andere Dateiaktion läuft. */
+    suspend fun <T> exclusively(block: suspend () -> T): T = lock.withLock { withContext(Dispatchers.IO) { block() } }
+
+    suspend fun extraFolders(): List<String> = db.state().app()?.extraFolders.orEmpty()
+
+    // --- Sprache ---
+
+    /** Verschiebt Bilder in den Ordner einer Sprache und hängt sie an deren Lernreihe an. */
+    suspend fun assign(ids: List<Long>, language: Language): Outcome =
+        forEachShot(ids) { shot ->
+            if (shot.status == ShotStatus.ACTIVE && shot.language == language) return@forEachShot
+            place(shot, language)
+        }
+
+    /** Nur innerhalb von [exclusively] aufrufen. */
+    internal suspend fun place(shot: Shot, language: Language) {
+        val folder = folders.languageFolder(folders.rootOf(shot.file, extraFolders()), language)
+        val target = FileMover.move(shot.file, folder)
+        val steps = db.state()
+        val oldStep = shot.language?.let { steps.bookmark(it)?.step } ?: 0
+        val newStep = steps.bookmark(language)?.step ?: 0
+        db.withTransaction {
+            shots.update(
+                shot.copy(
+                    path = target.path,
+                    status = ShotStatus.ACTIVE,
+                    language = language,
+                    position = shots.lastPosition(language) + 1,
+                    guess = null,
+                    trashedAt = null,
+                    originalPath = shot.originalPath ?: shot.path.takeIf { it != target.path },
+                    // Die Rückkehr zählt in Bildern der jeweiligen Sprache, also umrechnen.
+                    memory = shot.memory?.let { m ->
+                        m.copy(dueStep = m.dueStep?.let { newStep + (it - oldStep).coerceAtLeast(1) })
+                    },
+                ),
+            )
+        }
+        tellGallery(shot.file, target)
+    }
+
+    /** „Gehört nicht dazu“: Das Bild wandert zurück in den Screenshot-Ordner und wird nicht mehr sortiert. */
+    suspend fun ignore(ids: List<Long>): Outcome = forEachShot(ids) { shot ->
+        val target = if (shot.status == ShotStatus.ACTIVE) {
+            FileMover.move(shot.file, folders.rootOf(shot.file, extraFolders()))
+        } else {
+            shot.file
+        }
+        shots.update(shot.copy(path = target.path, status = ShotStatus.IGNORED, language = null, guess = null))
+        tellGallery(shot.file, target)
+    }
+
+    // --- Papierkorb ---
+
+    suspend fun trash(ids: List<Long>): Outcome = forEachShot(ids) { shot ->
+        if (shot.status == ShotStatus.TRASHED) return@forEachShot
+        val target = FileMover.move(shot.file, folders.trashFolder(folders.rootOf(shot.file, extraFolders())))
+        shots.update(shot.copy(path = target.path, status = ShotStatus.TRASHED, trashedAt = clock()))
+        tellGallery(shot.file, target)
+    }
+
+    /** Holt Bilder an ihren alten Platz in der Lernreihe zurück. */
+    suspend fun restore(ids: List<Long>): Outcome = forEachShot(ids) { shot ->
+        if (shot.status != ShotStatus.TRASHED) return@forEachShot
+        val root = folders.rootOf(shot.file, extraFolders())
+        val folder = shot.language?.let { folders.languageFolder(root, it) } ?: root
+        val target = FileMover.move(shot.file, folder)
+        val status = if (shot.language != null) ShotStatus.ACTIVE else ShotStatus.UNSURE
+        shots.update(shot.copy(path = target.path, status = status, trashedAt = null))
+        tellGallery(shot.file, target)
+    }
+
+    suspend fun deleteForever(ids: List<Long>): Outcome = forEachShot(ids) { shot ->
+        if (shot.file.exists() && !shot.file.delete()) throw IOException("${shot.fileName} ließ sich nicht löschen")
+        shots.delete(shot.id)
+        tellGallery(shot.file)
+    }
+
+    /** Leert, was länger als [TRASH_DAYS] Tage im Papierkorb liegt oder lange verschwunden ist. */
+    suspend fun purge() {
+        val now = clock()
+        val oldTrash = shots.byStatus(ShotStatus.TRASHED).filter { (it.trashedAt ?: now) < now - TRASH_DAYS * DAY }
+        if (oldTrash.isNotEmpty()) deleteForever(oldTrash.map { it.id })
+        shots.byStatus(ShotStatus.MISSING).filter { (it.trashedAt ?: now) < now - MISSING_DAYS * DAY }
+            .forEach { shots.delete(it.id) }
+    }
+
+    // --- Bearbeiten ---
+
+    /** @return false, wenn der Name leer war oder die Datei sich nicht umbenennen ließ */
+    suspend fun rename(id: Long, input: String): Boolean = forEachShot(listOf(id)) { shot ->
+        val name = FileMover.cleanName(input, shot.file) ?: throw IOException("Leerer Name")
+        val folder = shot.file.parentFile ?: throw IOException("Kein Ordner")
+        val target = FileMover.move(shot.file, folder, name)
+        shots.update(shot.copy(path = target.path))
+        tellGallery(shot.file, target)
+    }.failed == 0
+
+    suspend fun setNote(id: Long, note: String) = exclusively {
+        shots.byId(id)?.let { shots.update(it.copy(note = note.trim())) }
+    }
+
+    suspend fun setText(id: Long, text: String) = exclusively {
+        val clean = text.lines().map { it.trim() }.filter { it.isNotEmpty() }.joinToString("\n")
+        shots.byId(id)?.let {
+            shots.update(it.copy(text = clean, searchText = TextKey.of(clean), textIsEdited = true))
+        }
+    }
+
+    /**
+     * Ersetzt ein Bild durch eine bearbeitete Fassung. Das alte Bild bleibt noch 30 Tage im Papierkorb.
+     *
+     * @param write schreibt das neue Bild in die übergebene Datei
+     */
+    suspend fun replaceImage(id: Long, extension: String, write: (File) -> Unit): Boolean =
+        forEachShot(listOf(id)) { shot ->
+            val folder = shot.file.parentFile ?: throw IOException("Kein Ordner")
+            val part = File(folder, ".duofly-neu.part")
+            try {
+                write(part)
+                val modified = shot.file.lastModified()
+                val trash = folders.trashFolder(folders.rootOf(shot.file, extraFolders()))
+                val old = FileMover.move(shot.file, trash)
+                val name = shot.file.nameWithoutExtension + "." + extension
+                val target = try {
+                    FileMover.move(part, folder, name)
+                } catch (e: IOException) {
+                    FileMover.move(old, folder, shot.fileName)
+                    throw e
+                }
+                target.setLastModified(modified)
+                db.withTransaction {
+                    shots.update(shot.copy(path = target.path, sizeBytes = target.length(), modifiedAt = modified))
+                    shots.insert(
+                        shot.copy(id = 0, path = old.path, status = ShotStatus.TRASHED, trashedAt = clock(), memory = null),
+                    )
+                }
+                tellGallery(shot.file, target)
+            } finally {
+                part.delete()
+            }
+        }.failed == 0
+
+    /** Legt eine bearbeitete Fassung als eigenes Bild ans Ende derselben Lernreihe. */
+    suspend fun addCopy(id: Long, extension: String, write: (File) -> Unit): Long? = exclusively {
+        val shot = shots.byId(id) ?: return@exclusively null
+        val folder = shot.file.parentFile ?: return@exclusively null
+        val part = File(folder, ".duofly-neu.part")
+        try {
+            write(part)
+            val target = FileMover.move(part, folder, shot.file.nameWithoutExtension + " bearbeitet." + extension)
+            val newId = db.withTransaction {
+                shots.insert(
+                    shot.copy(
+                        id = 0, path = target.path, position = shot.language?.let { shots.lastPosition(it) + 1 } ?: 0,
+                        modifiedAt = target.lastModified(), sizeBytes = target.length(), memory = null, seenAt = null,
+                        originalPath = null,
+                    ),
+                )
+            }
+            tellGallery(target)
+            newId
+        } catch (e: IOException) {
+            null
+        } finally {
+            part.delete()
+        }
+    }
+
+    /**
+     * Behält aus einer Gruppe gleicher Bilder eines und wirft die anderen in den Papierkorb. Was man
+     * über die anderen schon wusste, geht nicht verloren: letzte Bewertung und Notiz ziehen um.
+     */
+    suspend fun keepOnly(keepId: Long, others: List<Long>): Outcome {
+        val rest = shots.byIds(others - keepId)
+        val kept = shots.byId(keepId) ?: return Outcome.NOTHING
+        exclusively {
+            val memory = (rest + kept).mapNotNull { it.memory }.maxByOrNull { it.ratedAt }
+            val notes = (listOf(kept) + rest).map { it.note }.filter { it.isNotEmpty() }.distinct()
+            shots.update(kept.copy(memory = memory, note = notes.joinToString("\n")))
+        }
+        return trash(rest.map { it.id })
+    }
+
+    // --- Hilfen ---
+
+    private suspend fun forEachShot(ids: List<Long>, action: suspend (Shot) -> Unit): Outcome = exclusively {
+        val done = ArrayList<Long>()
+        var failed = 0
+        for (id in ids) {
+            val shot = shots.byId(id) ?: continue
+            try {
+                action(shot)
+                done += id
+            } catch (e: IOException) {
+                failed++
+            } catch (e: SecurityException) {
+                failed++
+            }
+        }
+        flushGallery()
+        Outcome(done, failed)
+    }
+
+    private val changed = ArrayList<File>()
+
+    private fun tellGallery(vararg files: File) {
+        changed += files.distinctBy { it.path }.filterNot { ScreenshotFolders.TRASH in it.path }
+        if (changed.size >= 50) flushGallery()
+    }
+
+    internal fun flushGallery() {
+        if (changed.isNotEmpty()) announce(changed.toList())
+        changed.clear()
+    }
+
+    companion object {
+        const val TRASH_DAYS = 30L
+        private const val MISSING_DAYS = 90L
+        private const val DAY = 24 * 60 * 60 * 1000L
+    }
+}

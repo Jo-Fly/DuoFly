@@ -10,6 +10,16 @@ import org.junit.Test
 import org.junit.rules.TemporaryFolder
 
 class FilesTest {
+    @Test
+    fun `Ordner aus der Android-Auswahl werden zu Pfaden`() {
+        val folders = ScreenshotFolders(File("/storage/emulated/0"))
+        val local = "com.android.externalstorage.documents"
+        assertEquals(File("/storage/emulated/0/DCIM/Duo"), folders.ofDocument(local, "primary:DCIM/Duo"))
+        assertEquals(File("/storage/12AB-34CD/Bilder"), folders.ofDocument(local, "12AB-34CD:Bilder"))
+        assertEquals(File("/storage/emulated/0/Documents/Duo"), folders.ofDocument(local, "home:Duo"))
+        assertEquals(null, folders.ofDocument("com.google.android.apps.docs.storage", "acc=1;doc=2"))
+    }
+
     @get:Rule
     val storage = TemporaryFolder()
 

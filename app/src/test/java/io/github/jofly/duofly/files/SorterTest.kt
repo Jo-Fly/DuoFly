@@ -11,6 +11,7 @@ import io.github.jofly.duofly.learn.LearnRepository
 import io.github.jofly.duofly.learn.Memory
 import io.github.jofly.duofly.recognize.Reading
 import java.io.File
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.runBlocking
 import org.junit.After
 import org.junit.Assert.assertEquals
@@ -45,6 +46,7 @@ class SorterTest {
         when {
             language != null -> Reading(Reading.Origin.DUOLINGO, language, null, words.drop(1).joinToString(" "))
             found != null -> Reading(Reading.Origin.DUOLINGO, found, null, words.drop(1).joinToString(" "))
+            words[0] == "kaputt" -> throw IllegalStateException("Erkennung gescheitert")
             words[0] == "unklar" -> Reading(Reading.Origin.DUOLINGO, null, neighbour, "")
             else -> Reading(if (isKnownDuolingo) Reading.Origin.DUOLINGO else Reading.Origin.SOMETHING_ELSE, null, null, "")
         }
@@ -55,7 +57,7 @@ class SorterTest {
         db = Room.inMemoryDatabaseBuilder(ApplicationProvider.getApplicationContext(), DuoDatabase::class.java).build()
         val folders = ScreenshotFolders(storage.root)
         library = Library(db, folders, { files -> announced += files.map { it.name } }, { now })
-        sorter = Sorter(db, folders, library, reader) { now }
+        sorter = Sorter(db, folders, library, reader, clock = { now })
         screenshots.mkdirs()
     }
 
@@ -104,6 +106,23 @@ class SorterTest {
         sorter.run()
         val row = db.shots().all().filter { it.language == Language.CZECH }.sortedBy { it.position }.map { it.text }
         assertEquals(listOf("jedna", "tři", "nachgereicht"), row)
+    }
+
+    @Test
+    fun `ein Bild, an dem die Erkennung scheitert, landet im Eingang und hält die anderen nicht auf`() = runBlocking {
+        image("Screenshot_20260101-120000_Duolingo.png", "kaputt")
+        image("Screenshot_20260101-120100_Duolingo.png", "fr le chat")
+        sorter.run()
+        assertEquals(ShotStatus.UNSURE, shot("Screenshot_20260101-120000_Duolingo.png").status)
+        assertEquals(Language.FRENCH, shot("Screenshot_20260101-120100_Duolingo.png").language)
+    }
+
+    @Test
+    fun `geht die Erkennung gar nicht, bleiben die übrigen Bilder für später liegen`() = runBlocking {
+        repeat(8) { image("Screenshot_20260101-12000${it}_Duolingo.png", "kaputt") }
+        sorter.run()
+        assertEquals(3, db.shots().byStatus(ShotStatus.UNSURE).size)
+        assertEquals(5, db.shots().countNew())
     }
 
     @Test
@@ -202,6 +221,27 @@ class SorterTest {
     }
 
     @Test
+    fun `ein entfernter Ordner nimmt seine Bilder aus der Reihe und bringt sie mit Bewertung zurück`() = runBlocking {
+        val extra = File(storage.root, "Alt/Latein").apply { mkdirs() }
+        File(extra, "a.png").apply { writeText("la salve"); setLastModified(now - 3_600_000) }
+        image("Latein/b.png", "la vale")
+        library.addFolder(File(storage.root, "Alt").path)
+        sorter.run()
+        assertEquals(2, db.shots().byStatus(ShotStatus.ACTIVE).size)
+        db.shots().update(shot("a.png").copy(memory = Memory(3, 0, 5, null, now)))
+
+        library.removeFolder(File(storage.root, "Alt").path)
+        sorter.run()
+        assertEquals(listOf("b.png"), db.shots().byStatus(ShotStatus.ACTIVE).map { it.fileName })
+        assertTrue(File(extra, "a.png").exists())
+
+        library.addFolder(File(storage.root, "Alt").path)
+        sorter.run()
+        assertEquals(ShotStatus.ACTIVE, shot("a.png").status)
+        assertEquals(3, shot("a.png").memory?.rating)
+    }
+
+    @Test
     fun `alter Papierkorb wird geleert`() = runBlocking {
         image("Latein/a.jpg", "x prima")
         sorter.run()
@@ -262,6 +302,44 @@ class SorterTest {
     }
 
     @Test
+    fun `ein zurückgeholtes Original teilt sich keinen Platz mit der bearbeiteten Fassung`() = runBlocking {
+        image("Latein/a.jpg", "x prima")
+        image("Latein/b.jpg", "x secunda")
+        sorter.run()
+        library.replaceImage(shot("a.jpg").id, "jpg") { it.writeText("zugeschnitten") }
+        library.restore(db.shots().byStatus(ShotStatus.TRASHED).map { it.id })
+        val row = db.shots().all().sortedBy { it.position }
+        assertEquals(listOf(1L, 2L, 3L), row.map { it.position })
+        assertEquals("x prima", row.last().file.readText())
+    }
+
+    @Test
+    fun `Rückgängig stellt Sprache, Platz und Datei wieder her`() = runBlocking {
+        image("Latein/a.jpg", "x prima")
+        image("Latein/b.jpg", "x secunda")
+        sorter.run()
+        val before = db.shots().all()
+        val ids = before.map { it.id }
+        library.assign(ids, Language.GREEK)
+        library.putBack(before)
+        assertEquals(before, db.shots().all())
+        library.trash(ids)
+        library.putBack(before)
+        assertEquals(before, db.shots().all())
+        assertTrue(File(screenshots, "Latein/a.jpg").exists())
+    }
+
+    @Test
+    fun `mehrere Bilder bekommen fortlaufende Namen`() = runBlocking {
+        repeat(11) { image("Latein/Screenshot_202612${it + 10}_100000_Duolingo.jpg", "x $it") }
+        sorter.run()
+        val ids = db.shots().all().sortedBy { it.position }.map { it.id }
+        assertEquals(11, library.renameAll(ids, "Lektion 4").done.size)
+        assertEquals("Lektion 4 01.jpg", db.shots().byId(ids.first())!!.fileName)
+        assertEquals("Lektion 4 11.jpg", db.shots().byId(ids.last())!!.fileName)
+    }
+
+    @Test
     fun `scheitert das Schreiben, bleibt das Original unberührt`() = runBlocking {
         image("Latein/a.jpg", "x prima")
         sorter.run()
@@ -281,6 +359,9 @@ class SorterTest {
         val copy = db.shots().byId(id!!)!!
         assertEquals("a bearbeitet.jpg", copy.fileName)
         assertTrue(copy.position > shot("b.jpg").position)
+        // Absichtlich angelegt, also nicht doppelt.
+        val texts = db.shots().observeTexts(Language.LATIN).first()
+        assertTrue(DuplicateFinder.find(texts, db.shots().keptApart()).isEmpty())
         assertEquals("prima", copy.text)
     }
 

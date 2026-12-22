@@ -1,5 +1,6 @@
 package io.github.jofly.duofly.files
 
+import android.util.Log
 import androidx.room.withTransaction
 import io.github.jofly.duofly.data.AppState
 import io.github.jofly.duofly.data.DuoDatabase
@@ -12,6 +13,7 @@ import io.github.jofly.duofly.recognize.Reading
 import io.github.jofly.duofly.recognize.TextKey
 import java.io.File
 import java.io.IOException
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -28,11 +30,20 @@ sealed interface SortProgress {
     /** Die Ordner werden mit der Datenbank abgeglichen. */
     data object Searching : SortProgress
 
+    sealed interface Counted : SortProgress {
+        val done: Int
+        val total: Int
+
+        /** Geschätzt nach dem bisherigen Tempo; null, solange es dafür zu früh ist. */
+        val minutesLeft: Int?
+        val left: Int get() = total - done
+    }
+
     /** Neue Bilder werden erkannt und einsortiert. */
-    data class Sorting(val done: Int, val total: Int) : SortProgress
+    data class Sorting(override val done: Int, override val total: Int, override val minutesLeft: Int? = null) : Counted
 
     /** Bilder, die schon in Sprachordnern lagen, bekommen ihren Text für Suche und Duplikate. */
-    data class Reading(val done: Int, val total: Int) : SortProgress
+    data class Reading(override val done: Int, override val total: Int, override val minutesLeft: Int? = null) : Counted
 }
 
 /** Hält Ordner und Datenbank auf demselben Stand und sortiert neue Duolingo-Screenshots ein. */
@@ -41,6 +52,7 @@ class Sorter(
     private val folders: ScreenshotFolders,
     private val library: Library,
     private val reader: ShotReader,
+    private val backup: Backup? = null,
     private val clock: () -> Long = System::currentTimeMillis,
 ) {
     private val shots = db.shots()
@@ -59,7 +71,9 @@ class Sorter(
         if (!running.tryLock()) return false
         try {
             _progress.value = SortProgress.Searching
+            backup?.restoreFolders()
             sync()
+            backup?.restore()
             library.purge()
             if (sortNew) sortNew(minAge, keepGoing)
             readMissingTexts(keepGoing)
@@ -178,25 +192,31 @@ class Sorter(
     // --- Erkennen und einsortieren ---
 
     private suspend fun sortNew(minAge: Long, keepGoing: () -> Boolean) {
-        val total = shots.countNew()
+        val startedAt = clock()
         var done = 0
+        var failures = 0
         while (keepGoing()) {
             val batch = shots.nextNew(clock() - minAge, BATCH)
             if (batch.isEmpty()) return
             for (shot in batch) {
                 if (!keepGoing()) return
-                _progress.value = SortProgress.Sorting(done, maxOf(total, done + 1))
-                sortOne(shot)
+                // Neu gezählt, weil während eines langen Durchlaufs weitere Screenshots dazukommen.
+                val total = done + shots.countNew()
+                _progress.value = SortProgress.Sorting(done, total, minutesLeft(startedAt, done, total))
+                failures = if (sortOne(shot)) 0 else failures + 1
+                if (failures == GIVE_UP) return
                 done++
             }
         }
     }
 
-    private suspend fun sortOne(shot: Shot) {
+    /** @return false, wenn die Erkennung an dem Bild gescheitert ist */
+    private suspend fun sortOne(shot: Shot): Boolean {
         val hints = FileNameHints.parse(shot.fileName)
         val isInDuolingoFolder = "duolingo" in shot.file.parentFile?.name.orEmpty().lowercase()
         val neighbour = shots.neighbourLanguage(shot.takenAt, shot.takenAt - SESSION, shot.takenAt + SESSION)
-        val reading = readSafely(shot, hints.saysDuolingo || isInDuolingoFolder, neighbour, null)
+        val attempt = tryToRead(shot, hints.saysDuolingo || isInDuolingoFolder, neighbour, null)
+        val reading = attempt.getOrNull()
         library.exclusively {
             // In der Zwischenzeit kann der Mensch das Bild selbst verschoben oder gelöscht haben.
             val current = shots.byId(shot.id)?.takeIf { it.status == ShotStatus.NEW && it.path == shot.path }
@@ -210,6 +230,8 @@ class Sorter(
             val isMine = reading?.origin == Reading.Origin.DUOLINGO ||
                 (reading?.origin == Reading.Origin.MAYBE && reading.guess != null)
             when {
+                // Lieber von Hand zuordnen lassen, als ein Bild stillschweigend liegen zu lassen.
+                attempt.isFailure -> shots.update(read.copy(status = ShotStatus.UNSURE, guess = neighbour))
                 !isMine -> shots.update(current.copy(status = ShotStatus.IGNORED))
                 language == null -> shots.update(read.copy(status = ShotStatus.UNSURE, guess = reading?.guess))
                 else -> try {
@@ -219,42 +241,65 @@ class Sorter(
                 }
             }
         }
+        return attempt.isSuccess
     }
 
     private suspend fun readMissingTexts(keepGoing: () -> Boolean) {
-        val total = shots.countUnread()
+        val startedAt = clock()
         var done = 0
+        var failures = 0
         while (keepGoing()) {
             val batch = shots.nextUnread(BATCH)
             if (batch.isEmpty()) return
             for (shot in batch) {
                 if (!keepGoing()) return
-                _progress.value = SortProgress.Reading(done, maxOf(total, done + 1))
-                readText(shot)
+                val total = done + shots.countUnread()
+                _progress.value = SortProgress.Reading(done, total, minutesLeft(startedAt, done, total))
+                failures = if (readText(shot)) 0 else failures + 1
+                if (failures == GIVE_UP) return
                 done++
             }
         }
     }
+
+    private fun minutesLeft(startedAt: Long, done: Int, total: Int): Int? =
+        if (done < 10) null else ((clock() - startedAt) / done * (total - done) / 60_000).toInt()
 
     /** Liest den Text eines Bildes neu, zum Beispiel nach dem Zuschneiden. */
     suspend fun readText(id: Long) {
         shots.byId(id)?.let { readText(it) }
     }
 
-    private suspend fun readText(shot: Shot) {
-        val text = readSafely(shot, isKnownDuolingo = true, neighbour = null, language = shot.language)?.text.orEmpty()
+    private suspend fun readText(shot: Shot): Boolean {
+        val attempt = tryToRead(shot, isKnownDuolingo = true, neighbour = null, language = shot.language)
+        val text = attempt.getOrNull()?.text.orEmpty()
         shots.setText(shot.id, text, TextKey.of(text))
+        return attempt.isSuccess
     }
 
-    private suspend fun readSafely(shot: Shot, isKnownDuolingo: Boolean, neighbour: Language?, language: Language?) =
-        try {
-            reader.read(shot.file, isKnownDuolingo, neighbour, language)
-        } catch (e: IOException) {
-            null
-        }
+    /** Ein einzelnes Bild, an dem die Erkennung scheitert, darf den Durchlauf nicht abbrechen. */
+    private suspend fun tryToRead(
+        shot: Shot,
+        isKnownDuolingo: Boolean,
+        neighbour: Language?,
+        language: Language?,
+    ): Result<Reading?> = try {
+        Result.success(reader.read(shot.file, isKnownDuolingo, neighbour, language))
+    } catch (e: CancellationException) {
+        throw e
+    } catch (e: Exception) {
+        Log.w("DuoFly", "Nicht lesbar: ${shot.fileName}", e)
+        Result.failure(e)
+    } catch (e: OutOfMemoryError) {
+        Log.w("DuoFly", "Zu groß: ${shot.fileName}", e)
+        Result.failure(e)
+    }
 
     private companion object {
         const val BATCH = 20
+
+        /** Scheitern so viele Bilder nacheinander, liegt es an der Erkennung (etwa voller Speicher), nicht am Bild. */
+        const val GIVE_UP = 3
 
         /** Screenshots innerhalb von zehn Minuten gehören meist zur selben Übungsrunde. */
         const val SESSION = 10 * 60 * 1000L

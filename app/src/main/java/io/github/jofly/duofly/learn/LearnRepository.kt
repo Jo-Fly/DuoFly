@@ -15,21 +15,33 @@ import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.flatMapLatest
 import kotlinx.coroutines.flow.flowOf
 import kotlinx.coroutines.flow.map
+import kotlinx.coroutines.flow.mapNotNull
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
+
+/**
+ * Ein Bild auf dem Lernweg. Der [key] bleibt gleich, wenn es vom nächsten zum aktuellen und dann zum
+ * vorigen Bild wird; dasselbe Bild kann später mit anderem Schlüssel als Wiederholung auftauchen.
+ */
+data class Page(val key: Long, val shot: Shot, val isReview: Boolean)
 
 /** Alles, was der Lernbildschirm anzeigt. */
 data class LearnView(
     val language: Language,
-    val shot: Shot?,
-    val isReview: Boolean,
+    val previous: Page?,
+    val current: Page?,
+    /** Steht schon fest, damit es beim Wischen sofort da ist. */
+    val next: Page?,
     val mode: LearnMode,
     /** Das wievielte Bild der Reihe gerade dran ist (bei Wiederholungen: wo es danach weitergeht). */
     val rank: Int,
     val total: Int,
     val weak: Int,
     val step: Long,
-)
+) {
+    val shot: Shot? get() = current?.shot
+    val isReview: Boolean get() = current?.isReview == true
+}
 
 enum class Advance {
     MOVED,
@@ -59,9 +71,15 @@ class LearnRepository(
     private val states = db.state()
     private val lock = Mutex()
     private val trail = Trail()
-    private var planned: Plan? = null
 
-    private class Plan(val mark: Bookmark, val shot: Shot, val isReview: Boolean)
+    /** Schon ausgewürfelte Nachbarn des aktuellen Bildes; gelten, solange das Lesezeichen gleich bleibt. */
+    private var plannedNext: Plan? = null
+    private var plannedPrevious: Plan? = null
+    private var lastKey = 0L
+
+    private class Plan(val mark: Bookmark, val stop: Stop, val shot: Shot) {
+        val page get() = Page(stop.key, shot, stop.isReview)
+    }
 
     val language: Flow<Language?> = states.observeApp().map { it?.language }.distinctUntilChanged()
 
@@ -70,24 +88,34 @@ class LearnRepository(
         states.observeBookmark(language).flatMapLatest { stored ->
             val mark = stored ?: Bookmark(language)
             combine(
-                mark.shotId?.let(shots::observe) ?: flowOf(null),
                 shots.observeRank(language, mark.position),
                 shots.observeTotal(language),
                 shots.observeWeakTotal(language, Scheduler.HALF_KNOWN),
-            ) { shot, rank, total, weak ->
-                LearnView(
-                    language = language,
-                    shot = shot?.takeIf { it.isLearnable(language) },
-                    isReview = mark.isReview,
-                    mode = mark.mode,
-                    rank = rank,
-                    total = total,
-                    weak = weak,
-                    step = mark.step,
-                )
-            }
+            ) { rank, total, weak -> Triple(rank, total, weak) }
+                .mapNotNull { (rank, total, weak) -> viewAt(mark, rank, total, weak) }
         }
     }.distinctUntilChanged()
+
+    /** @return null, wenn es inzwischen schon weitergegangen ist; dann folgt gleich ein neuerer Stand. */
+    private suspend fun viewAt(mark: Bookmark, rank: Int, total: Int, weak: Int): LearnView? = lock.withLock {
+        db.withTransaction {
+            if ((states.bookmark(mark.language) ?: Bookmark(mark.language)) != mark) return@withTransaction null
+            seedTrail(mark)
+            val stop = trail.current?.takeIf { it.shotId == mark.shotId }
+            val current = stop?.let { learnable(it.shotId, mark.language) }?.let { Page(stop.key, it, mark.isReview) }
+            LearnView(
+                language = mark.language,
+                previous = earlier(mark),
+                current = current,
+                next = later(mark),
+                mode = mark.mode,
+                rank = rank,
+                total = total,
+                weak = weak,
+                step = mark.step,
+            )
+        }
+    }
 
     /** Beim Start: zurück in die zuletzt gelernte Sprache, sonst in die mit den meisten Bildern. */
     suspend fun resume(fallback: Language?) = lock.withLock {
@@ -98,7 +126,8 @@ class LearnRepository(
     suspend fun switchTo(language: Language) = lock.withLock { open(language) }
 
     private suspend fun open(language: Language) {
-        trail.clear()
+        // Dieselbe Sprache noch einmal zu öffnen, darf den Rückweg nicht vergessen.
+        if (states.app()?.language != language) trail.clear()
         db.withTransaction {
             states.saveApp((states.app() ?: AppState()).copy(language = language))
             ensureValid(states.bookmark(language) ?: Bookmark(language))
@@ -111,8 +140,7 @@ class LearnRepository(
     }
 
     private suspend fun ensureValid(mark: Bookmark) {
-        val current = mark.shotId?.let { shots.byId(it) }
-        if (current != null && current.isLearnable(mark.language)) {
+        if (learnable(mark.shotId, mark.language) != null) {
             if (states.bookmark(mark.language) == null) states.saveBookmark(mark)
             return
         }
@@ -131,37 +159,61 @@ class LearnRepository(
 
     private suspend fun advance(mark: Bookmark): Advance {
         seedTrail(mark)
-        while (true) {
-            val stop = trail.forward() ?: break
-            val shot = shots.byId(stop.shotId)?.takeIf { it.isLearnable(mark.language) } ?: continue
-            show(mark, shot, stop.isReview, newStep = false)
-            return Advance.MOVED
-        }
-        val plan = plan(mark) ?: return when (mark.mode) {
+        val page = later(mark) ?: return when (mark.mode) {
             LearnMode.ALL -> Advance.END_OF_ROW
             LearnMode.WEAK -> Advance.NO_WEAK_LEFT
         }
-        trail.push(Stop(plan.shot.id, plan.isReview, plan.shot.memory))
-        show(mark, plan.shot, plan.isReview, newStep = true)
+        val isKnownWay = trail.moveTo(page.key)
+        if (!isKnownWay) plannedNext?.let { trail.push(it.stop) }
+        show(mark, page.shot, page.isReview, newStep = !isKnownWay)
         return Advance.MOVED
     }
 
-    /** Das voraussichtlich nächste Bild, damit es schon geladen ist, wenn man weiterwischt. */
-    suspend fun peekNext(): Shot? = lock.withLock {
+    /** @return false, wenn es kein früheres Bild gibt. */
+    suspend fun previous(): Boolean = lock.withLock {
         withMark { mark ->
-            trail.upcoming()?.let { shots.byId(it.shotId) } ?: plan(mark)?.shot
-        }
+            seedTrail(mark)
+            val page = earlier(mark) ?: return@withMark false
+            if (!trail.moveTo(page.key)) plannedPrevious?.let { trail.prepend(it.stop) }
+            show(mark, page.shot, page.isReview, newStep = false)
+            true
+        } ?: false
     }
 
-    private suspend fun plan(mark: Bookmark): Plan? {
-        planned?.let { old ->
-            if (old.mark == mark && shots.byId(old.shot.id)?.isLearnable(mark.language) == true) return old
+    private suspend fun later(mark: Bookmark): Page? = onTrail(trail.later(), mark) ?: planNext(mark)?.page
+
+    private suspend fun earlier(mark: Bookmark): Page? = onTrail(trail.earlier(), mark) ?: planPrevious(mark)?.page
+
+    private suspend fun onTrail(stops: List<Stop>, mark: Bookmark): Page? {
+        for (stop in stops) learnable(stop.shotId, mark.language)?.let { return Page(stop.key, it, stop.isReview) }
+        return null
+    }
+
+    private suspend fun planPrevious(mark: Bookmark): Plan? {
+        plannedPrevious?.refresh(mark)?.let { return it }
+        val shot = when {
+            mark.mode == LearnMode.WEAK -> null
+            mark.isReview -> rowShot(mark)
+            else -> shots.before(mark.language, mark.position)
         }
+        return shot?.let { planFor(mark, it, isReview = false) }.also { plannedPrevious = it }
+    }
+
+    private suspend fun planNext(mark: Bookmark): Plan? {
+        plannedNext?.refresh(mark)?.let { return it }
         return when (mark.mode) {
             LearnMode.ALL -> planRow(mark)
             LearnMode.WEAK -> planWeak(mark)
-        }.also { planned = it }
+        }.also { plannedNext = it }
     }
+
+    private suspend fun Plan.refresh(mark: Bookmark): Plan? {
+        if (this.mark != mark) return null
+        return learnable(stop.shotId, mark.language)?.let { Plan(mark, stop, it) }
+    }
+
+    private fun planFor(mark: Bookmark, shot: Shot, isReview: Boolean) =
+        Plan(mark, Stop(++lastKey, shot.id, isReview, shot.memory), shot)
 
     private suspend fun planRow(mark: Bookmark): Plan? {
         val fresh = shots.after(mark.language, mark.position)
@@ -171,8 +223,8 @@ class LearnRepository(
         val wantsReview = due.isNotEmpty() && (fresh == null || scheduler.prefersReview(mark.reviewsInARow))
         val review = if (wantsReview) scheduler.pickAmongMostUrgent(due) else null
         return when {
-            review != null && review.id != fresh?.id -> Plan(mark, review, isReview = true)
-            fresh != null -> Plan(mark, fresh, isReview = false)
+            review != null && review.id != fresh?.id -> planFor(mark, review, isReview = true)
+            fresh != null -> planFor(mark, fresh, isReview = false)
             else -> null
         }
     }
@@ -183,40 +235,32 @@ class LearnRepository(
 
         val current = listOfNotNull(mark.shotId)
         val candidates = weakWithout(current + trail.recentIds(2)).ifEmpty { weakWithout(current) }
-        return scheduler.pickAmongMostUrgent(candidates)?.let { Plan(mark, it, isReview = true) }
+        return scheduler.pickAmongMostUrgent(candidates)?.let { planFor(mark, it, isReview = true) }
     }
 
-    /** @return false, wenn es kein früheres Bild gibt. */
-    suspend fun previous(): Boolean = lock.withLock {
+    /**
+     * Bewertet das gezeigte Bild und geht weiter.
+     *
+     * @param key das Bild, das der Mensch gerade sieht; ist inzwischen ein anderes dran, passiert nichts
+     */
+    suspend fun rate(rating: Int, key: Long? = null): Rated? = lock.withLock {
         withMark { mark ->
             seedTrail(mark)
-            while (true) {
-                val stop = trail.back() ?: break
-                val shot = shots.byId(stop.shotId)?.takeIf { it.isLearnable(mark.language) } ?: continue
-                show(mark, shot, stop.isReview, newStep = false)
-                return@withMark true
-            }
-            if (mark.mode == LearnMode.WEAK) return@withMark false
-            val shot = if (mark.isReview) rowShot(mark) else shots.before(mark.language, mark.position)
-            if (shot == null) return@withMark false
-            trail.prepend(Stop(shot.id, isReview = false, memoryBefore = shot.memory))
-            show(mark, shot, isReview = false, newStep = false)
-            true
-        } ?: false
-    }
-
-    /** Bewertet das gezeigte Bild und geht weiter. */
-    suspend fun rate(rating: Int): Rated? = lock.withLock {
-        withMark { mark ->
-            seedTrail(mark)
-            val shot = mark.shotId?.let { shots.byId(it) }?.takeIf { it.isLearnable(mark.language) }
-                ?: return@withMark null
+            val stop = trail.current?.takeIf { it.shotId == mark.shotId } ?: return@withMark null
+            if (key != null && key != stop.key) return@withMark null
+            val shot = learnable(stop.shotId, mark.language) ?: return@withMark null
             // Geht man zurück und korrigiert eine Bewertung, zählt der Stand vor der ersten.
-            val stop = trail.current
-            val before = if (stop?.shotId == shot.id) stop.memoryBefore else shot.memory
-            val memory = scheduler.rate(rating, before, mark.step, clock())
+            val memory = scheduler.rate(rating, stop.memoryBefore, mark.step, clock())
             shots.update(shot.copy(memory = memory))
             Rated(shot.id, memory, mark.step, advance(mark))
+        }
+    }
+
+    /** Was eine Bewertung bewirken würde, für die Vorschau auf der Bewertungsleiste. */
+    suspend fun preview(rating: Int): Pair<Memory, Long>? = lock.withLock {
+        withMark { mark ->
+            val stop = trail.current?.takeIf { it.shotId == mark.shotId } ?: return@withMark null
+            scheduler.expect(rating, stop.memoryBefore, mark.step, clock()) to mark.step
         }
     }
 
@@ -227,7 +271,7 @@ class LearnRepository(
         if (states.app()?.language != language) open(language)
         withMark { mark ->
             seedTrail(mark)
-            trail.push(Stop(shot.id, isReview = false, memoryBefore = shot.memory))
+            trail.push(Stop(++lastKey, shot.id, isReview = false, memoryBefore = shot.memory))
             show(mark.copy(mode = LearnMode.ALL), shot, isReview = false, newStep = true)
             true
         } ?: false
@@ -261,6 +305,9 @@ class LearnRepository(
         block(states.bookmark(language) ?: Bookmark(language))
     }
 
+    private suspend fun learnable(id: Long?, language: Language): Shot? =
+        id?.let { shots.byId(it) }?.takeIf { it.isLearnable(language) }
+
     /** Das Bild, an dem die Reihe steht (oder das nächste, falls es gelöscht wurde). */
     private suspend fun rowShot(mark: Bookmark): Shot? = shots.after(mark.language, mark.position - 1)
 
@@ -282,15 +329,15 @@ class LearnRepository(
     /** Nach einem Neustart oder wenn ein gelöschtes Bild ersetzt wurde, kennt der Rückweg das Bild noch nicht. */
     private suspend fun seedTrail(mark: Bookmark) {
         if (trail.current?.shotId == mark.shotId) return
-        val shot = mark.shotId?.let { shots.byId(it) } ?: return
-        trail.push(Stop(shot.id, mark.isReview, shot.memory))
+        val shot = learnable(mark.shotId, mark.language) ?: return
+        trail.push(Stop(++lastKey, shot.id, mark.isReview, shot.memory))
     }
 
     private fun Shot.isLearnable(language: Language) = status == ShotStatus.ACTIVE && this.language == language
 }
 
 /** Ein gezeigtes Bild und sein Lernstand, bevor es an dieser Stelle bewertet wurde. */
-internal class Stop(val shotId: Long, val isReview: Boolean, val memoryBefore: Memory?)
+internal class Stop(val key: Long, val shotId: Long, val isReview: Boolean, val memoryBefore: Memory?)
 
 /** Rückweg wie im Browser: zurück, wieder vor, und bei einem neuen Bild fällt der alte Vorwärtsweg weg. */
 internal class Trail(private val limit: Int = 300) {
@@ -299,7 +346,18 @@ internal class Trail(private val limit: Int = 300) {
 
     val current: Stop? get() = stops.getOrNull(index)
 
-    fun upcoming(): Stop? = stops.getOrNull(index + 1)
+    /** Frühere Stationen, die jüngste zuerst. */
+    fun earlier(): List<Stop> = stops.subList(0, index.coerceAtLeast(0)).asReversed()
+
+    /** Stationen, von denen man zurückgegangen ist, die nächste zuerst. */
+    fun later(): List<Stop> = stops.subList(index + 1, stops.size)
+
+    /** @return false, wenn der Weg diese Station nicht enthält */
+    fun moveTo(key: Long): Boolean {
+        val target = stops.indexOfFirst { it.key == key }
+        if (target >= 0) index = target
+        return target >= 0
+    }
 
     fun push(stop: Stop) {
         while (stops.lastIndex > index) stops.removeAt(stops.lastIndex)
@@ -312,10 +370,6 @@ internal class Trail(private val limit: Int = 300) {
         stops.add(0, stop)
         index = 0
     }
-
-    fun back(): Stop? = if (index > 0) stops[--index] else null
-
-    fun forward(): Stop? = if (index < stops.lastIndex) stops[++index] else null
 
     fun recentIds(count: Int): List<Long> = stops.subList(0, index + 1).takeLast(count).map { it.shotId }
 

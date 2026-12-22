@@ -28,14 +28,30 @@ data class Memory(
  */
 class Scheduler(private val random: Random = Random.Default) {
 
-    fun rate(rating: Int, previous: Memory?, step: Long, now: Long): Memory {
+    fun rate(rating: Int, previous: Memory?, step: Long, now: Long): Memory =
+        schedule(rating, previous, step, now, ::scatter)
+
+    /** Dasselbe ohne Zufall, für die Vorschau. */
+    fun expect(rating: Int, previous: Memory?, step: Long, now: Long): Memory =
+        schedule(rating, previous, step, now) { value, _, _ -> value }
+
+    private fun schedule(
+        rating: Int,
+        previous: Memory?,
+        step: Long,
+        now: Long,
+        vary: (value: Double, from: Double, to: Double) -> Double,
+    ): Memory {
         require(rating in RATINGS) { "Bewertung $rating liegt nicht zwischen 1 und 10" }
         val stage = nextStage(rating, previous, now)
+        val isCountedInImages = stage < IMAGES.size
+        val images = if (isCountedInImages) vary(IMAGES[stage].toDouble(), 0.6, 1.5).roundToLong() else 0
+        val days = if (isCountedInImages) 0.0 else vary(DAYS[stage - IMAGES.size], 0.7, 1.4)
         return Memory(
             rating = rating,
             stage = stage,
-            dueStep = if (stage < IMAGES.size) step + imagesUntilReturn(stage) else null,
-            dueAt = if (stage < IMAGES.size) null else now + millisUntilReturn(stage),
+            dueStep = if (isCountedInImages) step + images.coerceAtLeast(MIN_IMAGES_BETWEEN) else null,
+            dueAt = if (isCountedInImages) null else now + (days * DAY_MILLIS).roundToLong(),
             ratedAt = now,
         )
     }
@@ -50,12 +66,6 @@ class Scheduler(private val random: Random = Random.Default) {
         val afterPause = now - previous.ratedAt >= PAUSE_MILLIS
         return (if (afterPause) maxOf(climbed, fresh) else climbed).coerceAtMost(LAST_STAGE)
     }
-
-    private fun imagesUntilReturn(stage: Int): Long =
-        scatter(IMAGES[stage].toDouble(), 0.6, 1.5).roundToLong().coerceAtLeast(MIN_IMAGES_BETWEEN)
-
-    private fun millisUntilReturn(stage: Int): Long =
-        (scatter(DAYS[stage - IMAGES.size], 0.7, 1.4) * DAY_MILLIS).roundToLong()
 
     private fun scatter(value: Double, from: Double, to: Double) = value * random.nextDouble(from, to)
 

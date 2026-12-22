@@ -28,7 +28,7 @@ class FolderScan(
  * sortierten. Schon vorhandene Sprachordner mit anderem Namen („Latin“, „Duolingo Francais“) werden
  * weiterbenutzt.
  */
-class ScreenshotFolders(private val storage: File) {
+class ScreenshotFolders(val storage: File) {
 
     /** Übliche Orte; Samsung und Xiaomi nehmen DCIM, Google und die meisten anderen Pictures. */
     fun usual(): List<File> = USUAL.map { File(storage, it) }.filter { it.isDirectory }
@@ -86,9 +86,26 @@ class ScreenshotFolders(private val storage: File) {
 
     fun trashFolder(root: File): File = File(root, TRASH)
 
+    /**
+     * Übersetzt einen Ordner aus der Android-Auswahl („primary:DCIM/Duo“) in einen Dateipfad.
+     *
+     * @return null, wenn er nicht auf dem Gerät oder seiner SD-Karte liegt
+     */
+    fun ofDocument(authority: String?, documentId: String): File? {
+        if (authority != LOCAL_FILES || ":" !in documentId) return null
+        val path = documentId.substringAfter(":")
+        val volume = when (val name = documentId.substringBefore(":")) {
+            "primary" -> storage
+            "home" -> File(storage, "Documents")
+            else -> File("/storage", name)
+        }
+        return if (path.isEmpty()) volume else File(volume, path)
+    }
+
     companion object {
         const val TRASH = ".DuoFly-Papierkorb"
         private const val MAX_DEPTH = 3
+        private const val LOCAL_FILES = "com.android.externalstorage.documents"
         private val USUAL = listOf(
             "DCIM/Screenshots", "Pictures/Screenshots", "Screenshots", "Pictures/Screenshot", "DCIM/Screenshot",
         )

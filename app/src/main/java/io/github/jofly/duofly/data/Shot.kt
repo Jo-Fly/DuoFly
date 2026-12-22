@@ -70,10 +70,11 @@ data class ShotTile(
     val id: Long,
     val path: String,
     val modifiedAt: Long,
-    val takenAt: Long,
+    val sizeBytes: Long,
     val position: Long,
     val rating: Int?,
     val note: String,
+    val text: String?,
 )
 
 /** Datei und Zustand eines Bildes für den Abgleich mit den Ordnern. */

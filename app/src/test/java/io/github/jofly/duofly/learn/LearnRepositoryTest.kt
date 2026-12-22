@@ -71,6 +71,20 @@ class LearnRepositoryTest {
     }
 
     @Test
+    fun `dieselbe Sprache noch einmal zu wählen, vergisst weder Rückweg noch angezeigtes Bild`() = runTest {
+        fill(Language.LATIN, 10)
+        val app = appStart()
+        app.switchTo(Language.LATIN)
+        repeat(3) { app.next() }
+        val shown = app.view.first()!!.current!!
+        app.switchTo(Language.LATIN)
+        assertEquals(shown.key, app.view.first()!!.current!!.key)
+        assertTrue(app.previous())
+        app.next()
+        assertTrue(app.rate(3, app.view.first()!!.current!!.key) != null)
+    }
+
+    @Test
     fun `jede Sprache behält ihr eigenes Lesezeichen`() = runTest {
         fill(Language.LATIN, 20)
         fill(Language.GREEK, 20)
@@ -275,10 +289,45 @@ class LearnRepositoryTest {
         val app = appStart()
         app.switchTo(Language.LATIN)
         repeat(60) {
-            val planned = app.peekNext()!!.path
+            val before = app.view.first()!!
             app.rate(if (it % 2 == 0) 1 else 8)
-            assertEquals(planned, app.shown())
+            val after = app.view.first()!!
+            // Gleicher Schlüssel: Der Bildschirm kann von einem zum anderen gleiten, ohne neu zu laden.
+            assertEquals(before.next!!.key, after.current!!.key)
+            assertEquals(before.next.shot.path, after.shot?.path)
+            assertEquals(before.current!!.key, after.previous!!.key)
         }
+    }
+
+    @Test
+    fun `auch das vorige Bild steht schon fest`() = runTest {
+        fill(Language.LATIN, 20)
+        appStart().apply {
+            switchTo(Language.LATIN)
+            repeat(9) { next() }
+        }
+        val app = appStart()
+        app.resume(null)
+        repeat(4) {
+            val before = app.view.first()!!
+            assertTrue(app.previous())
+            val after = app.view.first()!!
+            assertEquals(before.previous!!.key, after.current!!.key)
+            assertEquals(before.current!!.key, after.next!!.key)
+        }
+        assertEquals("/la/6.jpg", app.shown())
+    }
+
+    @Test
+    fun `ein verspäteter Tipp bewertet nicht das falsche Bild`() = runTest {
+        fill(Language.LATIN, 5)
+        val app = appStart()
+        app.switchTo(Language.LATIN)
+        val first = app.view.first()!!.current!!
+        app.next()
+        assertNull(app.rate(1, key = first.key))
+        assertEquals(0, db.shots().all().count { it.memory != null })
+        assertEquals(Advance.MOVED, app.rate(1, key = app.view.first()!!.current!!.key)?.advance)
     }
 
     @Test

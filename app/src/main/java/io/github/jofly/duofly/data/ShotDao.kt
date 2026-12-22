@@ -1,10 +1,12 @@
 package io.github.jofly.duofly.data
 
 import androidx.room.Dao
+import androidx.room.Delete
 import androidx.room.Insert
 import androidx.room.OnConflictStrategy
 import androidx.room.Query
 import androidx.room.Update
+import io.github.jofly.duofly.learn.Memory
 import kotlinx.coroutines.flow.Flow
 
 @Dao
@@ -38,6 +40,9 @@ interface ShotDao {
 
     @Query("SELECT COALESCE(MAX(position), 0) FROM shots WHERE language = :language")
     suspend fun lastPosition(language: Language): Long
+
+    @Query("SELECT EXISTS(SELECT 1 FROM shots WHERE language = :language AND status = 'ACTIVE' AND position = :position)")
+    suspend fun isPositionTaken(language: Language, position: Long): Boolean
 
     // --- Lernreihe ---
 
@@ -97,6 +102,15 @@ interface ShotDao {
     )
     suspend fun clearRatings(ids: List<Long>)
 
+    @Query(
+        "UPDATE shots SET rating = :rating, stage = :stage, dueStep = :dueStep, dueAt = :dueAt, ratedAt = :ratedAt " +
+            "WHERE id = :id",
+    )
+    suspend fun setMemory(id: Long, rating: Int, stage: Int, dueStep: Long?, dueAt: Long?, ratedAt: Long)
+
+    suspend fun restoreMemory(id: Long, memory: Memory) =
+        setMemory(id, memory.rating, memory.stage, memory.dueStep, memory.dueAt, memory.ratedAt)
+
     /** Zahlen für die Sprachauswahl. Die fälligen Bilder hängen vom Zähler im Lesezeichen ab. */
     @Query(
         "SELECT s.language AS language, COUNT(*) AS total, " +
@@ -111,13 +125,17 @@ interface ShotDao {
     // --- Übersicht ---
 
     @Query(
-        "SELECT id, path, modifiedAt, takenAt, position, rating, note FROM shots " +
-            "WHERE language = :language AND status = 'ACTIVE' " +
-            "AND (:search = '' OR searchText LIKE '%' || :search || '%' ESCAPE '\\' " +
-            "OR note LIKE '%' || :search || '%' ESCAPE '\\' OR path LIKE '%/%' || :search || '%' ESCAPE '\\') " +
-            "ORDER BY position",
+        "SELECT id, path, modifiedAt, sizeBytes, position, rating, note, text FROM shots " +
+            "WHERE language = :language AND status = 'ACTIVE' ORDER BY position",
     )
-    fun observeTiles(language: Language, search: String): Flow<List<ShotTile>>
+    fun observeTiles(language: Language): Flow<List<ShotTile>>
+
+    /** Papierkorb und Aussortiertes, das Neueste zuerst. */
+    @Query(
+        "SELECT id, path, modifiedAt, sizeBytes, position, rating, note, text FROM shots " +
+            "WHERE status = :status ORDER BY COALESCE(trashedAt, takenAt) DESC, id DESC",
+    )
+    fun observeTiles(status: ShotStatus): Flow<List<ShotTile>>
 
     @Query("SELECT * FROM shots WHERE status = :status ORDER BY takenAt, id")
     fun observeByStatus(status: ShotStatus): Flow<List<Shot>>
@@ -181,4 +199,7 @@ interface ShotDao {
 
     @Insert(onConflict = OnConflictStrategy.IGNORE)
     suspend fun keepApart(pairs: List<KeptApart>)
+
+    @Delete
+    suspend fun joinAgain(pairs: List<KeptApart>)
 }

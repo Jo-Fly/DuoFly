@@ -48,6 +48,7 @@ android {
 
     testOptions {
         unitTests.isIncludeAndroidResources = true
+        unitTests.all { it.maxParallelForks = (Runtime.getRuntime().availableProcessors() / 4).coerceAtLeast(1) }
     }
 
     packaging {

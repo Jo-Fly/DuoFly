@@ -30,6 +30,9 @@ import kotlinx.serialization.json.encodeToStream
  * Die Datenbank liegt im geschützten Bereich der App und verschwindet beim Deinstallieren. Mit der
  * Sicherung sind Position, Bewertungen und Notizen nach einer Neuinstallation oder auf einem neuen Handy
  * wieder da. Zugeordnet wird über Name und Größe der Bilddateien.
+ *
+ * Eingespielt wird nur eine Sicherung, die jünger ist als alles, was diese Datenbank gesichert hat; die
+ * eigene letzte Sicherung kann also nie neueren Lernstand überschreiben.
  */
 @OptIn(ExperimentalSerializationApi::class)
 class Backup(
@@ -40,11 +43,11 @@ class Backup(
     private val lock = Mutex()
     private val json = Json { ignoreUnknownKeys = true }
 
-    /** Sichert, wenn die letzte Sicherung schon etwas her ist. */
+    /** Sichert, wenn es Lernstand gibt und die letzte Sicherung schon etwas her ist. */
     suspend fun saveIfOld() {
         val state = db.state().app() ?: return
-        // Vor dem ersten Abgleich ist die Datenbank leer; das darf eine alte Sicherung nicht überschreiben.
-        if (state.lastScanAt > 0 && clock() - state.lastBackupAt > PAUSE) save()
+        val hasProgress = db.state().bookmarks().any { it.step > 0 }
+        if (hasProgress && clock() - state.lastBackupAt > PAUSE) save()
     }
 
     /** @return false, wenn sich die Datei nicht schreiben ließ */
@@ -53,7 +56,9 @@ class Backup(
             val shots = db.shots().all().filter { it.status != ShotStatus.TRASHED && it.status != ShotStatus.NEW }
             val index = shots.withIndex().associate { (i, shot) -> shot.id to i }
             val state = db.state().app() ?: AppState()
+            val savedAt = clock()
             val content = Content(
+                savedAt = savedAt,
                 language = state.language?.code,
                 autoSort = state.autoSort,
                 extraFolders = state.extraFolders,
@@ -65,6 +70,10 @@ class Backup(
             )
             try {
                 file.parentFile?.mkdirs()
+                // Eine Sicherung, zu der noch keine Bilder da sind, nicht überschreiben, sondern aufheben.
+                if (state.lastBackupAt == 0L && file.exists()) {
+                    file.renameTo(File(file.parentFile, file.nameWithoutExtension + "-alt." + file.extension))
+                }
                 val part = File(file.path + ".part")
                 part.outputStream().buffered().use { json.encodeToStream(content, it) }
                 if (!part.renameTo(file) && !(file.delete() && part.renameTo(file))) throw IOException("Umbenennen")
@@ -72,26 +81,45 @@ class Backup(
                 return@withContext false
             }
             db.withTransaction {
-                db.state().saveApp((db.state().app() ?: AppState()).copy(lastBackupAt = clock()))
+                db.state().saveApp((db.state().app() ?: AppState()).copy(lastBackupAt = savedAt))
             }
             true
         }
     }
 
+    /** Trägt vor dem Abgleich die zusätzlichen Ordner ein, damit deren Bilder gleich gefunden werden. */
+    suspend fun restoreFolders() = lock.withLock {
+        withContext(Dispatchers.IO) {
+            val content = readIfNewer() ?: return@withContext
+            db.withTransaction {
+                val state = db.state().app() ?: AppState()
+                db.state().saveApp(state.copy(extraFolders = (state.extraFolders + content.extraFolders).distinct()))
+            }
+        }
+    }
+
     /**
-     * Überträgt die Sicherung auf die Bilder, die der erste Abgleich gefunden hat.
+     * Überträgt die Sicherung auf die Bilder, die der Abgleich gefunden hat. Passt keines, bleibt alles, wie
+     * es ist, und es wird beim nächsten Abgleich wieder versucht.
      *
      * @return wie viele Bilder ihren Lernstand zurückbekommen haben
      */
     suspend fun restore(): Int = lock.withLock {
         withContext(Dispatchers.IO) {
-            val content = read() ?: return@withContext 0
+            val content = readIfNewer() ?: return@withContext 0
             db.withTransaction { apply(content) }
         }
     }
 
+    private suspend fun readIfNewer(): Content? {
+        val known = db.state().app()?.lastBackupAt ?: 0
+        // Das Datum der Datei ist schnell geprüft; genau ist nur die Angabe in ihr.
+        if (!file.isFile || file.lastModified() < known) return null
+        return read()?.takeIf { it.savedAt > known }
+    }
+
     private fun read(): Content? = try {
-        if (file.isFile) file.inputStream().buffered().use { json.decodeFromStream<Content>(it) } else null
+        file.inputStream().buffered().use { json.decodeFromStream<Content>(it) }
     } catch (e: IOException) {
         null
     } catch (e: SerializationException) {
@@ -104,9 +132,10 @@ class Backup(
         val shots = db.shots()
         val waiting = content.shots.withIndex().groupByTo(HashMap()) { (_, saved) -> saved.name to saved.size }
         val lastSaved = content.shots.groupBy { it.language }.mapValues { (_, all) -> all.maxOf { it.position } }
+        val matches = shots.all().map { row -> row to waiting[row.fileName to row.sizeBytes]?.removeLastOrNull() }
+        if (matches.all { it.second == null }) return 0
         val ids = HashMap<Int, Long>()
-        for (row in shots.all()) {
-            val match = waiting[row.fileName to row.sizeBytes]?.removeLastOrNull()
+        for ((row, match) in matches) {
             val language = row.language?.code
             if (match == null) {
                 // Seit der Sicherung hinzugekommen: hinter alles, was schon einen Platz hatte.
@@ -129,7 +158,7 @@ class Backup(
             state.copy(
                 language = state.language ?: Language.ofCode(content.language),
                 autoSort = content.autoSort,
-                extraFolders = (state.extraFolders + content.extraFolders).distinct(),
+                lastBackupAt = content.savedAt,
             ),
         )
         return ids.size
@@ -153,6 +182,7 @@ class Backup(
 
     @Serializable
     private class Content(
+        val savedAt: Long = 0,
         val language: String? = null,
         val autoSort: Boolean = true,
         val extraFolders: List<String> = emptyList(),

@@ -5,9 +5,11 @@ import org.junit.Assert.assertTrue
 import org.junit.Test
 
 /**
- * Misst die Trefferquote an rund 260 Sätzen, die beim Zusammenstellen der Wortlisten keine Rolle
- * gespielt haben. Ein unsicheres Bild landet im Eingang und kostet einen Fingertipp; ein falsch
- * einsortiertes muss man erst finden. Darum darf „sicher, aber falsch“ praktisch nicht vorkommen.
+ * Misst die Trefferquote an rund 260 Sätzen. Als sie noch ganz unabhängig von den Wortlisten waren, gab
+ * es einen falschen und drei unsichere unter 243; seitdem sind die Listen gewachsen.
+ *
+ * Ein unsicheres Bild landet im Eingang und kostet einen Fingertipp; ein falsch einsortiertes muss man
+ * erst finden. Darum darf „sicher, aber falsch“ praktisch nicht vorkommen.
  */
 class LanguageAccuracyTest {
 

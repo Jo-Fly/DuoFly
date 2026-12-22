@@ -1,7 +1,9 @@
 package io.github.jofly.duofly.files
 
 import androidx.room.withTransaction
+import io.github.jofly.duofly.data.AppState
 import io.github.jofly.duofly.data.DuoDatabase
+import io.github.jofly.duofly.data.KeptApart
 import io.github.jofly.duofly.data.Language
 import io.github.jofly.duofly.data.Shot
 import io.github.jofly.duofly.data.ShotStatus
@@ -38,6 +40,32 @@ class Library(
     suspend fun <T> exclusively(block: suspend () -> T): T = lock.withLock { withContext(Dispatchers.IO) { block() } }
 
     suspend fun extraFolders(): List<String> = db.state().app()?.extraFolders.orEmpty()
+
+    suspend fun changeSettings(change: (AppState) -> AppState) = db.withTransaction {
+        db.state().saveApp(change(db.state().app() ?: AppState()))
+    }
+
+    suspend fun addFolder(path: String) = changeSettings { it.copy(extraFolders = (it.extraFolders + path).distinct()) }
+
+    /**
+     * Nimmt einen zusätzlichen Ordner wieder heraus. Die Dateien bleiben, wo sie sind; ihre Bewertungen
+     * sind noch da, falls der Ordner zurückkommt.
+     */
+    suspend fun removeFolder(path: String) = exclusively {
+        changeSettings { it.copy(extraFolders = it.extraFolders - path) }
+        val roots = folders.roots(extraFolders())
+        fun isUnder(file: String, folder: String) = file.startsWith(folder + File.separator)
+        for (file in shots.files()) {
+            if (!isUnder(file.path, path) || roots.any { isUnder(file.path, it.path) }) continue
+            when (file.status) {
+                ShotStatus.TRASHED, ShotStatus.MISSING -> Unit
+                ShotStatus.ACTIVE -> shots.byId(file.id)?.let {
+                    shots.update(it.copy(status = ShotStatus.MISSING, trashedAt = clock()))
+                }
+                else -> shots.delete(file.id)
+            }
+        }
+    }
 
     // --- Sprache ---
 
@@ -102,8 +130,25 @@ class Library(
         val folder = shot.language?.let { folders.languageFolder(root, it) } ?: root
         val target = FileMover.move(shot.file, folder)
         val status = if (shot.language != null) ShotStatus.ACTIVE else ShotStatus.UNSURE
-        shots.update(shot.copy(path = target.path, status = status, trashedAt = null))
+        db.withTransaction {
+            // Wurde das Bild inzwischen durch eine bearbeitete Fassung ersetzt, gehört der Platz schon ihr.
+            val isTaken = shot.language != null && shots.isPositionTaken(shot.language, shot.position)
+            val position = if (isTaken) shots.lastPosition(shot.language!!) + 1 else shot.position
+            shots.update(shot.copy(path = target.path, status = status, position = position, trashedAt = null))
+        }
         tellGallery(shot.file, target)
+    }
+
+    /** Macht eine Aktion rückgängig: Datei, Sprache und Platz wie in [before]. */
+    suspend fun putBack(before: List<Shot>): Outcome {
+        val old = before.associateBy { it.id }
+        return forEachShot(before.map { it.id }) { shot ->
+            val wanted = old.getValue(shot.id)
+            val folder = wanted.file.parentFile ?: throw IOException("Kein Ordner")
+            val target = FileMover.move(shot.file, folder, wanted.fileName)
+            shots.update(wanted.copy(path = target.path))
+            tellGallery(shot.file, target)
+        }
     }
 
     suspend fun deleteForever(ids: List<Long>): Outcome = forEachShot(ids) { shot ->
@@ -131,6 +176,18 @@ class Library(
         shots.update(shot.copy(path = target.path))
         tellGallery(shot.file, target)
     }.failed == 0
+
+    /** Benennt mehrere Bilder nach einem Muster: „Verben 01“, „Verben 02“ … in der Reihenfolge von [ids]. */
+    suspend fun renameAll(ids: List<Long>, base: String): Outcome {
+        val digits = ids.size.toString().length
+        val number = ids.withIndex().associate { (index, id) -> id to (index + 1).toString().padStart(digits, '0') }
+        return forEachShot(ids) { shot ->
+            val name = FileMover.cleanName("$base ${number[shot.id]}", shot.file) ?: throw IOException("Leerer Name")
+            val target = FileMover.move(shot.file, shot.file.parentFile ?: throw IOException("Kein Ordner"), name)
+            shots.update(shot.copy(path = target.path))
+            tellGallery(shot.file, target)
+        }
+    }
 
     suspend fun setNote(id: Long, note: String) = exclusively {
         shots.byId(id)?.let { shots.update(it.copy(note = note.trim())) }
@@ -177,7 +234,10 @@ class Library(
             }
         }.failed == 0
 
-    /** Legt eine bearbeitete Fassung als eigenes Bild ans Ende derselben Lernreihe. */
+    /**
+     * Legt eine bearbeitete Fassung als eigenes Bild ans Ende derselben Lernreihe. Sie trägt denselben
+     * Text wie das Original, gilt aber nicht als doppelt: Man hat sie ja absichtlich angelegt.
+     */
     suspend fun addCopy(id: Long, extension: String, write: (File) -> Unit): Long? = exclusively {
         val shot = shots.byId(id) ?: return@exclusively null
         val folder = shot.file.parentFile ?: return@exclusively null
@@ -192,7 +252,7 @@ class Library(
                         modifiedAt = target.lastModified(), sizeBytes = target.length(), memory = null, seenAt = null,
                         originalPath = null,
                     ),
-                )
+                ).also { shots.keepApart(listOf(KeptApart(id, it))) }
             }
             tellGallery(target)
             newId

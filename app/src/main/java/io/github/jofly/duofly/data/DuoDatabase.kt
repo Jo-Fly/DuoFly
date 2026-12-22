@@ -9,6 +9,8 @@ import androidx.room.RoomDatabase
 import androidx.room.TypeConverter
 import androidx.room.TypeConverters
 import androidx.room.Upsert
+import androidx.room.migration.Migration
+import androidx.sqlite.db.SupportSQLiteDatabase
 import kotlinx.coroutines.flow.Flow
 
 @Dao
@@ -52,7 +54,7 @@ class Converters {
 
 @Database(
     entities = [Shot::class, KeptApart::class, Bookmark::class, AppState::class],
-    version = 1,
+    version = 2,
 )
 @TypeConverters(Converters::class)
 abstract class DuoDatabase : RoomDatabase() {
@@ -61,6 +63,14 @@ abstract class DuoDatabase : RoomDatabase() {
 
     companion object {
         fun open(context: Context): DuoDatabase =
-            Room.databaseBuilder(context, DuoDatabase::class.java, "duofly.db").build()
+            Room.databaseBuilder(context, DuoDatabase::class.java, "duofly.db").addMigrations(From1To2).build()
+    }
+}
+
+/** 1.1.0 liest vollständigere Fragetexte; wo einer fehlen könnte, wird das Bild noch einmal gelesen. */
+internal object From1To2 : Migration(1, 2) {
+    override fun migrate(db: SupportSQLiteDatabase) {
+        db.execSQL("ALTER TABLE shots ADD COLUMN readAgain INTEGER NOT NULL DEFAULT 0")
+        db.execSQL(MARK_INCOMPLETE_TEXTS)
     }
 }

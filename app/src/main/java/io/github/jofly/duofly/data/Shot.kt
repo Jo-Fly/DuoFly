@@ -1,5 +1,6 @@
 package io.github.jofly.duofly.data
 
+import androidx.room.ColumnInfo
 import androidx.room.Embedded
 import androidx.room.Entity
 import androidx.room.Index
@@ -60,6 +61,8 @@ data class Shot(
     /** Wo die Datei lag, bevor die App sie verschoben hat. */
     val originalPath: String? = null,
     val trashedAt: Long? = null,
+    /** Den Text hat eine ältere Fassung der App gelesen, vielleicht nicht vollständig. Bis zum Neulesen gilt er weiter. */
+    @ColumnInfo(defaultValue = "0") val readAgain: Boolean = false,
 ) {
     val file: File get() = File(path)
     val fileName: String get() = file.name
@@ -76,6 +79,9 @@ data class ShotTile(
     val note: String,
     val text: String?,
 )
+
+/** Was Raster und Suche von einem zugeordneten Bild brauchen. */
+data class SearchRow(@Embedded val shot: ShotTile, val language: Language, val searchText: String)
 
 /** Datei und Zustand eines Bildes für den Abgleich mit den Ordnern. */
 data class ShotFile(

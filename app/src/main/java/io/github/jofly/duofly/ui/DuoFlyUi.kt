@@ -35,13 +35,15 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
-import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.compose.LifecycleResumeEffect
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import androidx.lifecycle.createSavedStateHandle
+import androidx.lifecycle.viewmodel.CreationExtras
 import androidx.lifecycle.viewmodel.compose.viewModel
 import androidx.lifecycle.viewmodel.initializer
 import androidx.lifecycle.viewmodel.viewModelFactory
+import androidx.navigation.NavBackStackEntry
 import androidx.navigation.NavHostController
 import androidx.navigation.compose.NavHost
 import androidx.navigation.compose.composable
@@ -61,6 +63,8 @@ import io.github.jofly.duofly.ui.learn.LearnLinks
 import io.github.jofly.duofly.ui.learn.LearnScreen
 import io.github.jofly.duofly.ui.learn.LearnState
 import io.github.jofly.duofly.ui.learn.LearnViewModel
+import io.github.jofly.duofly.ui.search.SearchScreen
+import io.github.jofly.duofly.ui.search.SearchViewModel
 import io.github.jofly.duofly.ui.settings.SettingsScreen
 import io.github.jofly.duofly.ui.settings.SettingsViewModel
 import io.github.jofly.duofly.ui.shots.IgnoredScreen
@@ -78,6 +82,7 @@ import kotlinx.serialization.Serializable
 
 @Serializable private data object LearnRoute
 @Serializable private data object ShotsRoute
+@Serializable private data class SearchRoute(val text: String = "")
 @Serializable private data class ShotRoute(val id: Long)
 @Serializable private data class EditRoute(val id: Long)
 @Serializable private data object InboxRoute
@@ -129,7 +134,6 @@ private fun Pages(app: AppContainer, learn: LearnViewModel) {
     val actions = remember { ShotActions(app) }
     val slide = MaterialTheme.motionScheme.slowSpatialSpec<IntOffset>()
     val fade = MaterialTheme.motionScheme.defaultEffectsSpec<Float>()
-    val back: () -> Unit = nav::goBack
 
     NavHost(
         nav, startDestination = LearnRoute,
@@ -138,61 +142,83 @@ private fun Pages(app: AppContainer, learn: LearnViewModel) {
         popEnterTransition = { slideInHorizontally(slide) { -it / 8 } + fadeIn(fade) },
         popExitTransition = { slideOutHorizontally(slide) { it / 3 } + fadeOut(fade) },
     ) {
-        composable<LearnRoute> {
+        composable<LearnRoute> { entry ->
+            val page = nav.on(entry)
             val links = remember {
                 LearnLinks(
-                    shots = { nav.go(ShotsRoute) },
-                    shot = { nav.go(ShotRoute(it)) },
-                    edit = { nav.go(EditRoute(it)) },
-                    inbox = { nav.go(InboxRoute) },
-                    duplicates = { nav.go(DuplicatesRoute) },
-                    trash = { nav.go(TrashRoute) },
-                    settings = { nav.go(SettingsRoute) },
+                    shots = { page.go(ShotsRoute) },
+                    search = { page.go(SearchRoute()) },
+                    shot = { page.go(ShotRoute(it)) },
+                    edit = { page.go(EditRoute(it)) },
+                    inbox = { page.go(InboxRoute) },
+                    duplicates = { page.go(DuplicatesRoute) },
+                    trash = { page.go(TrashRoute) },
+                    settings = { page.go(SettingsRoute) },
                 )
             }
             LearnScreen(learn, actions, links)
         }
-        composable<ShotsRoute> {
-            ShotsScreen(model { ShotsViewModel(app) }, actions, back) { nav.go(ShotRoute(it)) }
+        composable<ShotsRoute> { entry ->
+            val page = nav.on(entry)
+            ShotsScreen(
+                model { ShotsViewModel(app) }, actions, page::back,
+                onOpen = { page.go(ShotRoute(it)) },
+                onSearchAll = { page.go(SearchRoute(it)) },
+            )
+        }
+        composable<SearchRoute> { entry ->
+            val page = nav.on(entry)
+            val text = entry.toRoute<SearchRoute>().text
+            SearchScreen(model { SearchViewModel(app, createSavedStateHandle(), text) }, page::back) { page.go(ShotRoute(it)) }
         }
         composable<ShotRoute> { entry ->
+            val page = nav.on(entry)
             val id = entry.toRoute<ShotRoute>().id
             ShotScreen(
-                model { ShotViewModel(app, id) }, actions, back,
-                onEdit = { nav.go(EditRoute(it)) },
+                model { ShotViewModel(app, id) }, actions, page::back,
+                onEdit = { page.go(EditRoute(it)) },
                 onLearn = { nav.popBackStack<LearnRoute>(inclusive = false) },
             )
         }
         composable<EditRoute> { entry ->
+            val page = nav.on(entry)
             val id = entry.toRoute<EditRoute>().id
-            EditScreen(model { EditViewModel(app, context, id) }, back)
+            EditScreen(model { EditViewModel(app, context, id) }, page::back)
         }
-        composable<InboxRoute> { InboxScreen(model { InboxViewModel(app) }, back) }
-        composable<DuplicatesRoute> {
-            DuplicatesScreen(model { DuplicatesViewModel(app) }, actions, back) { nav.go(ShotRoute(it)) }
+        composable<InboxRoute> { entry -> InboxScreen(model { InboxViewModel(app) }, nav.on(entry)::back) }
+        composable<DuplicatesRoute> { entry ->
+            val page = nav.on(entry)
+            DuplicatesScreen(model { DuplicatesViewModel(app) }, actions, page::back) { page.go(ShotRoute(it)) }
         }
-        composable<TrashRoute> { TrashScreen(model { PileViewModel(app, ShotStatus.TRASHED) }, actions, back) }
-        composable<SettingsRoute> {
-            SettingsScreen(model { SettingsViewModel(app) }, back) { nav.go(IgnoredRoute) }
+        composable<TrashRoute> { entry -> TrashScreen(model { PileViewModel(app, ShotStatus.TRASHED) }, actions, nav.on(entry)::back) }
+        composable<SettingsRoute> { entry ->
+            val page = nav.on(entry)
+            SettingsScreen(model { SettingsViewModel(app) }, page::back) { page.go(IgnoredRoute) }
         }
-        composable<IgnoredRoute> { IgnoredScreen(model { PileViewModel(app, ShotStatus.IGNORED) }, actions, back) }
+        composable<IgnoredRoute> { entry -> IgnoredScreen(model { PileViewModel(app, ShotStatus.IGNORED) }, actions, nav.on(entry)::back) }
     }
 }
 
-/** Nur von der Seite aus, die gerade vorn ist; ein zweiter schneller Tipp zählt nicht. */
-private fun NavHostController.go(route: Any) {
-    if (isSettled) navigate(route) { launchSingleTop = true }
+/**
+ * Wege von einer Seite aus. Sie gelten nur, solange die Seite vorn ist: Ein zweiter schneller Tipp auf der
+ * schon verlassenen zählt nicht, einer auf der gerade wieder erscheinenden sofort.
+ */
+private class PageLinks(private val nav: NavHostController, private val entry: NavBackStackEntry) {
+    private val isFront get() = nav.currentBackStackEntry?.id == entry.id
+
+    fun go(route: Any) {
+        if (isFront) nav.navigate(route) { launchSingleTop = true }
+    }
+
+    fun back() {
+        if (isFront) nav.popBackStack()
+    }
 }
 
-private fun NavHostController.goBack() {
-    if (isSettled) popBackStack()
-}
-
-private val NavHostController.isSettled
-    get() = currentBackStackEntry?.lifecycle?.currentState?.isAtLeast(Lifecycle.State.RESUMED) == true
+private fun NavHostController.on(entry: NavBackStackEntry) = PageLinks(this, entry)
 
 @Composable
-private inline fun <reified T : ViewModel> model(crossinline create: () -> T): T =
+private inline fun <reified T : ViewModel> model(crossinline create: CreationExtras.() -> T): T =
     viewModel(factory = viewModelFactory { initializer { create() } })
 
 /** Fragt einmal, beim ersten großen Einsortieren: Da zeigt die Benachrichtigung, wie weit die App ist. */

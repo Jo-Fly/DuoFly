@@ -55,6 +55,7 @@ import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.platform.LocalLayoutDirection
+import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.onLongClick
 import androidx.compose.ui.semantics.selected
@@ -197,12 +198,7 @@ private fun TileCard(
                 alignment = BiasAlignment(0f, -0.45f),
                 contentScale = ContentScale.Crop,
             )
-            shot.rating?.let {
-                val ratings = MaterialTheme.ratingColors
-                Mark(ratings.vivid(it), ratings.onVivid, CircleShape, Modifier.align(Alignment.BottomStart)) {
-                    Text("$it", style = MaterialTheme.typography.labelMediumEmphasized)
-                }
-            }
+            shot.rating?.let { RatingMark(it, Modifier.align(Alignment.BottomStart)) }
             if (shot.note.isNotEmpty()) {
                 Mark(colors.tertiaryContainer, colors.onTertiaryContainer, CircleShape, Modifier.align(Alignment.BottomEnd)) {
                     Icon(Icons.Note, contentDescription = null, Modifier.size(16.dp))
@@ -228,6 +224,15 @@ private fun TileCard(
             maxLines = 2,
             overflow = TextOverflow.Ellipsis,
         )
+    }
+}
+
+/** Bewertung als farbiger Punkt in der Ecke eines kleinen Bildes. */
+@Composable
+internal fun RatingMark(rating: Int, modifier: Modifier) {
+    val ratings = MaterialTheme.ratingColors
+    Mark(ratings.vivid(rating), ratings.onVivid, CircleShape, modifier.semantics { contentDescription = "bewertet mit $rating" }) {
+        Text("$rating", Modifier.clearAndSetSemantics { }, style = MaterialTheme.typography.labelMediumEmphasized)
     }
 }
 

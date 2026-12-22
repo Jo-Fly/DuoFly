@@ -23,14 +23,12 @@ import androidx.compose.foundation.layout.safeDrawing
 import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.lazy.grid.rememberLazyGridState
 import androidx.compose.foundation.rememberScrollState
-import androidx.compose.foundation.text.KeyboardActions
-import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.material3.ButtonDefaults
+import androidx.compose.material3.FilledTonalButton
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
-import androidx.compose.material3.TextField
-import androidx.compose.material3.TextFieldDefaults
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -41,13 +39,9 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.focus.FocusRequester
-import androidx.compose.ui.focus.focusRequester
-import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.platform.LocalSoftwareKeyboardController
-import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import io.github.jofly.duofly.ui.ButtonIcon
 import io.github.jofly.duofly.ui.EmptyPage
 import io.github.jofly.duofly.ui.IconAction
 import io.github.jofly.duofly.ui.Icons
@@ -58,12 +52,19 @@ import io.github.jofly.duofly.ui.ShotActions
 import io.github.jofly.duofly.ui.grouped
 import io.github.jofly.duofly.ui.images
 import io.github.jofly.duofly.ui.learn.LanguagePill
+import io.github.jofly.duofly.ui.search.SearchField
 
 private enum class Bar { NORMAL, SEARCH, SELECTION }
 
 /** Alle Bilder einer Sprache zum Suchen, Filtern und Aufräumen. */
 @Composable
-fun ShotsScreen(model: ShotsViewModel, actions: ShotActions, onBack: () -> Unit, onOpen: (Long) -> Unit) {
+fun ShotsScreen(
+    model: ShotsViewModel,
+    actions: ShotActions,
+    onBack: () -> Unit,
+    onOpen: (Long) -> Unit,
+    onSearchAll: (String) -> Unit,
+) {
     val state by model.state.collectAsStateWithLifecycle()
     val selection = rememberSelection()
     var isSearching by rememberSaveable { mutableStateOf(false) }
@@ -96,7 +97,10 @@ fun ShotsScreen(model: ShotsViewModel, actions: ShotActions, onBack: () -> Unit,
                         Bar.SELECTION -> SelectionBar(
                             selection.ids.size, selection::clear, { selection.ids = tiles.mapTo(HashSet()) { it.shot.id } },
                         )
-                        Bar.SEARCH -> SearchBar(model.search, { model.search = it }, ::endSearch)
+                        Bar.SEARCH -> SearchField(
+                            model.search, "In ${state?.language?.label ?: "dieser Sprache"} suchen", "Suche beenden",
+                            { model.search = it }, ::endSearch,
+                        )
                         Bar.NORMAL -> Row(
                             Modifier.fillMaxWidth().height(64.dp).padding(horizontal = 4.dp),
                             verticalAlignment = Alignment.CenterVertically,
@@ -110,7 +114,7 @@ fun ShotsScreen(model: ShotsViewModel, actions: ShotActions, onBack: () -> Unit,
                     }
                 }
                 state?.let { Filters(it, model.filter) { chosen -> model.filter = chosen } }
-                state?.let { Tiles(it, selection, model, onOpen) }
+                state?.let { Tiles(it, selection, model, onOpen, onSearchAll) }
             }
             SelectionToolbar(
                 selection.isActive,
@@ -146,7 +150,13 @@ fun ShotsScreen(model: ShotsViewModel, actions: ShotActions, onBack: () -> Unit,
 private fun Set<Long>.inOrderOf(tiles: List<Tile>) = tiles.map { it.shot.id }.filter { it in this }
 
 @Composable
-private fun Tiles(state: ShotsState, selection: Selection, model: ShotsViewModel, onOpen: (Long) -> Unit) {
+private fun Tiles(
+    state: ShotsState,
+    selection: Selection,
+    model: ShotsViewModel,
+    onOpen: (Long) -> Unit,
+    onSearchAll: (String) -> Unit,
+) {
     val isWhole = model.search.isBlank() && model.filter == ShotFilter.ALL
     if (state.tiles.isEmpty()) {
         if (state.isEmpty) {
@@ -161,7 +171,12 @@ private fun Tiles(state: ShotsState, selection: Selection, model: ShotsViewModel
                 "Nichts gefunden",
                 if (model.search.isBlank()) "In dieser Auswahl ist gerade kein Bild." else "Weder in den Sätzen noch in Notizen oder Dateinamen.",
                 Modifier.fillMaxSize().imePadding(),
-            )
+            ) {
+                if (model.search.isNotBlank()) FilledTonalButton({ onSearchAll(model.search) }, shapes = ButtonDefaults.shapes()) {
+                    ButtonIcon(Icons.Languages)
+                    Text("In allen Sprachen suchen")
+                }
+            }
         }
         return
     }
@@ -193,28 +208,4 @@ private fun Filters(state: ShotsState, chosen: ShotFilter, onChoose: (ShotFilter
             )
         }
     }
-}
-
-@Composable
-private fun SearchBar(text: String, onChange: (String) -> Unit, onClose: () -> Unit) {
-    val focus = remember { FocusRequester() }
-    val keyboard = LocalSoftwareKeyboardController.current
-    LaunchedEffect(Unit) { if (text.isEmpty()) focus.requestFocus() }
-    TextField(
-        value = text,
-        onValueChange = onChange,
-        modifier = Modifier.fillMaxWidth().height(64.dp).focusRequester(focus),
-        placeholder = { Text("Satz oder Notiz suchen") },
-        leadingIcon = { IconAction(Icons.Back, "Suche beenden", onClose) },
-        trailingIcon = { if (text.isNotEmpty()) IconAction(Icons.Close, "Eingabe löschen", { onChange("") }) },
-        singleLine = true,
-        keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search),
-        keyboardActions = KeyboardActions(onSearch = { keyboard?.hide() }),
-        colors = TextFieldDefaults.colors(
-            focusedContainerColor = Color.Transparent,
-            unfocusedContainerColor = Color.Transparent,
-            focusedIndicatorColor = Color.Transparent,
-            unfocusedIndicatorColor = Color.Transparent,
-        ),
-    )
 }

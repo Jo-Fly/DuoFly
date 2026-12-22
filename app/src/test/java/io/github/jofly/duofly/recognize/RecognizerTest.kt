@@ -112,6 +112,52 @@ class RecognizerTest {
     }
 
     @Test
+    fun `steht im Kasten nur das fehlende Wort, bleibt die Frage erhalten`() {
+        val painting = Painting().apply {
+            line(17, 105, "Wähle das fehlende Wort")
+            line(30, 220, "Mi hermana bebe leche por la mañana.")
+            banner(640, isWrong = true)
+            line(17, 665, "Richtige Antwort:")
+            line(17, 700, "desayuna")
+        }
+        assertEquals("Mi hermana bebe leche por la mañana.\ndesayuna", read(painting).text)
+    }
+
+    @Test
+    fun `im Chat bleibt neben der richtigen Antwort auch die Frage erhalten`() {
+        val painting = Painting().apply {
+            line(17, 105, "Vervollständige den Chat")
+            line(30, 220, "¿Dónde está tu hermano?")
+            banner(640, isWrong = true)
+            line(17, 665, "Richtige Antwort:")
+            line(17, 700, "Mi padre trabaja en el hospital.")
+        }
+        assertEquals("Mi padre trabaja en el hospital.\n¿Dónde está tu hermano?", read(painting).text)
+    }
+
+    @Test
+    fun `ein Wort in der Überschrift gehört zur Frage`() {
+        for (question in listOf("Was bedeutet „ventana“?", "Was bedeutet ,,ventana\"?")) {
+            val painting = Painting().apply {
+                line(17, 105, question)
+                line(30, 260, "Fenster")
+                banner(690)
+            }
+            assertEquals("ventana\nFenster", read(painting).text)
+        }
+    }
+
+    @Test
+    fun `ein Ausdruck in der Überschrift bleibt ganz`() {
+        val painting = Painting().apply {
+            line(17, 105, "Wie sagt man „das alte Haus“?")
+            line(30, 260, "la casa vieja")
+            banner(690)
+        }
+        assertEquals("la casa vieja\ndas alte Haus", read(painting).text)
+    }
+
+    @Test
     fun `beim Ankreuzen zählt nur die markierte Antwort`() {
         val painting = Painting().apply {
             line(17, 105, "Wähle die richtige Übersetzung")

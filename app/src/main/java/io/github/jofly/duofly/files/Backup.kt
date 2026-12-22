@@ -67,6 +67,7 @@ class Backup(
                 keptApart = db.shots().keptApart().mapNotNull { pair ->
                     index[pair.firstId]?.let { a -> index[pair.secondId]?.let { b -> listOf(a, b) } }
                 },
+                hasWholeTexts = shots.none { it.readAgain && !it.textIsEdited },
             )
             try {
                 file.parentFile?.mkdirs()
@@ -146,6 +147,7 @@ class Backup(
             ids[match.index] = row.id
             shots.update(row.with(match.value, lastSaved[language] ?: 0))
         }
+        if (!content.hasWholeTexts) shots.markIncompleteTexts()
         for (saved in content.bookmarks) saved.toBookmark(ids)?.let { db.state().saveBookmark(it) }
         shots.keepApart(
             content.keptApart.mapNotNull { pair ->
@@ -190,6 +192,8 @@ class Backup(
         val shots: List<SavedShot> = emptyList(),
         /** Paare von Nummern aus [shots]. */
         val keptApart: List<List<Int>> = emptyList(),
+        /** false bei Sicherungen von Version 1.0 oder solange noch Bilder neu zu lesen sind. */
+        val hasWholeTexts: Boolean = false,
     )
 
     @Serializable

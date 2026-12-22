@@ -11,7 +11,8 @@ import io.github.jofly.duofly.data.Language
 import io.github.jofly.duofly.data.LanguageCount
 import io.github.jofly.duofly.data.ShotTile
 import io.github.jofly.duofly.learn.Scheduler
-import io.github.jofly.duofly.recognize.TextKey
+import io.github.jofly.duofly.search.QuestionSearch
+import io.github.jofly.duofly.search.SearchQuery
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.flow.Flow
@@ -51,48 +52,30 @@ class ShotsViewModel(private val app: AppContainer) : ViewModel() {
     var filter by mutableStateOf(ShotFilter.ALL)
 
     private val shots = app.db.shots()
-    private val keys = SearchKeys()
     private val view = app.learn.view.filterNotNull()
 
     val state: StateFlow<ShotsState?> = combine(
         view.map { it.language }.distinctUntilChanged().flatMapLatest { language ->
-            shots.observeTiles(language).conflate().map { language to it }
+            shots.observeSearchRows(language).conflate().map { language to QuestionSearch(it) }
         },
         view.map { it.shot?.id }.distinctUntilChanged(),
         snapshotFlow { search },
         snapshotFlow { filter },
     ) { (language, all), markedId, search, filter ->
-        val words = TextKey.of(search).split(' ').filter { it.isNotEmpty() }
-        val found = all.mapIndexed { index, tile -> Tile(tile, rank = index + 1) }
-            .filter { words.isEmpty() || keys.of(it.shot).containsAll(words) }
+        val found = all.filter(SearchQuery(search)).map { Tile(it.shot, it.rank) }
         ShotsState(
             language,
-            isEmpty = all.isEmpty(),
+            isEmpty = all.languages.isEmpty(),
             counts = ShotFilter.entries.associateWith { f -> found.count { f.matches(it.shot) } },
             tiles = found.filter { filter.matches(it.shot) },
             markedId,
         )
     }.flowOn(Dispatchers.Default).stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), null)
 
-    private fun String.containsAll(words: List<String>) = words.all { it in this }
-
     fun counts(): Flow<List<LanguageCount>> =
         shots.observeLanguageCounts(Scheduler.HALF_KNOWN, System.currentTimeMillis())
 
     fun switchTo(language: Language) {
         viewModelScope.launch { app.learn.switchTo(language) }
-    }
-
-    /** Vereinfachte Texte zum Suchen; für tausende Bilder nur neu berechnet, wo sich etwas geändert hat. */
-    private class SearchKeys {
-        private val known = HashMap<Long, Pair<ShotTile, String>>()
-
-        fun of(tile: ShotTile): String {
-            known[tile.id]?.let { (old, key) -> if (old == tile) return key }
-            val name = tile.path.substringAfterLast('/').substringBeforeLast('.')
-            val key = TextKey.of("${tile.text.orEmpty()} ${tile.note} $name").replace('\n', ' ')
-            known[tile.id] = tile to key
-            return key
-        }
     }
 }

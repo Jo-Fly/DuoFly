@@ -450,4 +450,24 @@ class SorterTest {
         assertEquals("Richtig gelesen!\nCorrectly read", shot.text)
         assertEquals("richtig gelesen\ncorrectly read", shot.searchText)
     }
+
+    @Test
+    fun `liest unvollständige Texte einmal neu und behält den alten, wenn das nicht klappt`() = runBlocking {
+        image("Latein/a.jpg", "la pueri in foro ludunt")
+        image("Latein/b.jpg", "la")
+        image("Latein/c.jpg", "la ganz anders")
+        sorter.run()
+        suspend fun old(name: String, text: String, isEdited: Boolean = false) =
+            db.shots().update(shot(name).copy(text = text, searchText = text, textIsEdited = isEdited, readAgain = true))
+        old("a.jpg", "ludunt")
+        old("b.jpg", "alt")
+        old("c.jpg", "von Hand", isEdited = true)
+
+        sorter.run()
+
+        assertEquals("pueri in foro ludunt", shot("a.jpg").searchText)
+        assertEquals("alt", shot("b.jpg").text)
+        assertEquals("von Hand", shot("c.jpg").text)
+        assertEquals("danach ist nichts mehr zu lesen", 0, db.shots().countUnread())
+    }
 }

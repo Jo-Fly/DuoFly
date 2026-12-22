@@ -14,7 +14,7 @@ Gemacht und geprüft für Android 17. Installieren lässt sie sich ab Android 7.
 - **Doppelte finden.** Verglichen wird der Text im Bild, nicht die Datei. Gefunden werden gleiche und fast gleiche Sätze.
 - **Dateien verwalten.** Umbenennen (auch viele auf einmal), in eine andere Sprache verschieben, löschen, Text und Notizen bearbeiten.
 - **Bilder bearbeiten.** Zuschneiden, drehen, markieren und unterstreichen, als Kopie oder anstelle des Originals.
-- **Suchen** in Texten, Notizen und Dateinamen; Akzente und Groß-/Kleinschreibung sind egal.
+- **Fragen wiederfinden.** Ein paar Wörter aus dem Satz, der Übersetzung oder der eigenen Notiz genügen. Gesucht wird in allen Sprachen oder nur in einer, der beste Treffer steht oben. Akzente und Großschreibung sind egal, „spasibo“ findet auch „спасибо“, und bei Tippfehlern kommt das Ähnlichste. Wörter in Anführungszeichen müssen genau so nebeneinanderstehen.
 
 Gelöschtes und Ersetztes liegt 30 Tage im Papierkorb.
 
@@ -71,6 +71,7 @@ Die Release-Fassung ist mit dem Debug-Schlüssel des jeweiligen PCs signiert. Ei
 | Paket | Inhalt |
 | --- | --- |
 | `recognize` | Ist es Duolingo, was steht da, welche Sprache ist es? |
+| `search` | Fragen nach Wörtern finden und ordnen |
 | `files` | Ordner abgleichen, einsortieren, Dateiaktionen, Doppelte, Sicherung |
 | `learn` | Reihenfolge, Lesezeichen, Wiederholungen |
 | `data` | Datenbank (Room) |

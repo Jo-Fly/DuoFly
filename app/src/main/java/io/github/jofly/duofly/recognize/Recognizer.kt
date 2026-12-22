@@ -27,7 +27,10 @@ data class Reading(
     val language: Language?,
     /** Vermutung, wenn sie es nicht ist. */
     val guess: Language?,
-    /** Erste Zeile: Satz in der Lernsprache, zweite Zeile: Übersetzung (soweit erkannt). */
+    /**
+     * Erste Zeile: Satz in der Lernsprache, zweite Zeile: Übersetzung (soweit erkannt). Danach steht nur noch,
+     * was in beiden fehlt, etwa das Lösungswort einer Lücke.
+     */
     val text: String,
 ) {
     enum class Origin { DUOLINGO, MAYBE, SOMETHING_ELSE }
@@ -194,6 +197,7 @@ internal class Recognizer(private val scriptReader: ScriptReader) {
         val readable = exercise.filter { it.confidence >= READABLE }
         val spare = if (layout.headline?.kind == UiText.Kind.PAIRS) emptySet() else spareWords(page, layout, readable)
         val result = ArrayList<Piece>()
+        layout.quoted?.takeIf { it.confidence >= READABLE }?.let { result += Piece(it, Role.EXERCISE) }
         for (line in readable) {
             // Eine Zeile kann Satz und Kacheln mischen; darum wird je Wort entschieden.
             val (unused, used) = line.words.partition { it in spare }
@@ -243,11 +247,31 @@ internal class Recognizer(private val scriptReader: ScriptReader) {
             return inReadingOrder(lines).joinToString(separator) { it.text }.trim()
         }
 
-        // Steht im Lösungskasten eine Fassung, ist sie die richtige; die eigene Antwort kann falsch sein.
-        val sentence = join(Role.SOLUTION, foreign = true).ifEmpty { join(Role.EXERCISE, foreign = true) }
-        val meaning = join(Role.SOLUTION, foreign = false).ifEmpty { join(Role.EXERCISE, foreign = false) }
-        return listOf(sentence, meaning).filter { it.isNotEmpty() }.joinToString("\n")
+        val (sentence, moreForeign) = combine(join(Role.EXERCISE, foreign = true), join(Role.SOLUTION, foreign = true))
+        val (meaning, moreNative) = combine(join(Role.EXERCISE, foreign = false), join(Role.SOLUTION, foreign = false))
+        return listOf(sentence, meaning, moreForeign, moreNative).filter { it.isNotEmpty() }.joinToString("\n")
     }
+
+    /**
+     * Wählt zwischen Übung und Lösungskasten den Haupttext. Was dabei wegfiele, obwohl es etwas anderes sagt,
+     * bleibt als Zusatz erhalten, damit man die Frage danach suchen kann.
+     */
+    private fun combine(exercise: String, solution: String): Pair<String, String> {
+        if (solution.isEmpty()) return exercise to ""
+        if (exercise.isEmpty()) return solution to ""
+        val asked = words(exercise)
+        val solved = words(solution)
+        val common = asked.count { word -> solved.any { TextKey.distance(word, it) <= word.length / 4 } }
+        return when {
+            // Dieselbe Aussage, und die im Kasten ist die richtige; die eigene Antwort kann falsch sein.
+            common >= asked.size * SAME_SENTENCE -> solution to ""
+            // Nur das fehlende Wort oder eine kurze Antwort: Die Frage selbst steht darüber.
+            solved.size < asked.size * SAME_SENTENCE -> exercise to solution
+            else -> solution to exercise
+        }
+    }
+
+    private fun words(text: String) = TextKey.of(text).split(' ', '\n').filter { it.isNotEmpty() }
 
     /** Kurze oder mehrdeutige Zeilen („la“, „Marcus“) richten sich nach der nächsten eindeutigen Zeile. */
     private fun decide(index: Int, pieces: List<Piece>, foreignness: List<Double>): Boolean {
@@ -282,6 +306,9 @@ internal class Recognizer(private val scriptReader: ScriptReader) {
         const val TRUSTED = 0.7f
         const val READABLE = 0.42f
         const val CLEAR = 2.0
+
+        /** Ab diesem Anteil gemeinsamer Wörter gelten Antwort und Lösung als derselbe Satz. */
+        const val SAME_SENTENCE = 0.6
 
         /** Etwa ein deutlich gelesenes Wort mit fünf Buchstaben. */
         const val CONVINCING = 2.2

@@ -9,6 +9,8 @@ package io.github.jofly.duofly.recognize
  */
 internal class ScreenLayout private constructor(
     val headline: UiText.Match?,
+    /** Was in der Überschrift in Anführungszeichen steht („Was bedeutet „…“?“); es gehört zur Übung. */
+    val quoted: Line?,
     /** Sprache, in der Duolingo eingestellt ist. */
     val interfaceLanguage: String?,
     /** Rote Rückmeldung: Die eigene Antwort war falsch, die richtige steht im Kasten. */
@@ -92,6 +94,7 @@ internal class ScreenLayout private constructor(
 
             return ScreenLayout(
                 headline = headline,
+                quoted = quoted(headlineLines.flatMap { it.words }),
                 interfaceLanguage = votes.maxByOrNull { it.value }?.key,
                 wasWrong = buttonColor != null && isRed(buttonColor),
                 showsMeaning = showsMeaning,
@@ -130,6 +133,21 @@ internal class ScreenLayout private constructor(
                         kotlin.math.abs(it.box.left - first.box.left) < 6 * dp
                 }
             return listOfNotNull(first, second)
+        }
+
+        // „“ unten liest die Texterkennung gern als zwei Kommas.
+        private val OPENING = Regex("^(?:[„“”\"«»]|,,|'')(?=.)")
+        private val CLOSING = Regex("(?:[“”\"«»]|'').{0,2}$")
+
+        private fun quoted(words: List<Word>): Line? {
+            val start = words.indexOfFirst { OPENING.containsMatchIn(it.text) }
+            if (start < 0) return null
+            val rest = words.drop(start).mapIndexed { i, word -> if (i == 0) word.copy(text = word.text.replace(OPENING, "")) else word }
+            val end = rest.indexOfFirst { CLOSING.containsMatchIn(it.text) }.takeIf { it >= 0 } ?: rest.lastIndex
+            val inside = rest.take(end + 1).mapIndexed { i, word ->
+                if (i == end) word.copy(text = word.text.replace(CLOSING, "")) else word
+            }.filter { word -> word.text.any { it.isLetterOrDigit() } }
+            return if (inside.isEmpty()) null else Line(inside)
         }
 
         /** Oberkante des Kastens: Dort wechselt am linken Rand dauerhaft die Hintergrundfarbe. */

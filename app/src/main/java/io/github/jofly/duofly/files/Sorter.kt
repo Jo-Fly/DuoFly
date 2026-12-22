@@ -281,7 +281,9 @@ class Sorter(
 
     private suspend fun readText(shot: Shot): Boolean {
         val attempt = tryToRead(shot, isKnownDuolingo = true, neighbour = null, language = shot.language)
-        val text = attempt.getOrNull()?.text.orEmpty()
+        val found = attempt.getOrNull()?.text.orEmpty()
+        // Beim Vervollständigen ist der alte Text immer noch besser als keiner.
+        val text = if (found.isEmpty() && shot.readAgain) shot.text.orEmpty() else found
         shots.setText(shot.id, text, TextKey.of(text))
         return attempt.isSuccess
     }

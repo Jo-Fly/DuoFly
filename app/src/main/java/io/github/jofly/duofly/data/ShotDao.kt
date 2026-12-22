@@ -9,6 +9,16 @@ import androidx.room.Update
 import io.github.jofly.duofly.learn.Memory
 import kotlinx.coroutines.flow.Flow
 
+private const val TO_READ = "status = 'ACTIVE' AND (text IS NULL OR (readAgain = 1 AND textIsEdited = 0))"
+
+/**
+ * Bis Version 1.0 fehlte im Text manchmal ein Teil der Frage. Zu erkennen ist das daran, dass es nur eine
+ * Zeile gibt oder der Satz viel kürzer ist als seine Übersetzung.
+ */
+internal const val MARK_INCOMPLETE_TEXTS =
+    "UPDATE shots SET readAgain = 1 WHERE textIsEdited = 0 AND text != '' " +
+        "AND (instr(text, char(10)) = 0 OR instr(text, char(10)) * 3 < length(text))"
+
 @Dao
 interface ShotDao {
 
@@ -124,11 +134,12 @@ interface ShotDao {
 
     // --- Übersicht ---
 
+    /** Alle Bilder einer Sprache samt Suchtext in Lernreihenfolge. */
     @Query(
-        "SELECT id, path, modifiedAt, sizeBytes, position, rating, note, text FROM shots " +
+        "SELECT id, path, modifiedAt, sizeBytes, position, rating, note, text, language, searchText FROM shots " +
             "WHERE language = :language AND status = 'ACTIVE' ORDER BY position",
     )
-    fun observeTiles(language: Language): Flow<List<ShotTile>>
+    fun observeSearchRows(language: Language): Flow<List<SearchRow>>
 
     /** Papierkorb und Aussortiertes, das Neueste zuerst. */
     @Query(
@@ -159,18 +170,24 @@ interface ShotDao {
     @Query("SELECT * FROM shots WHERE status = 'NEW' AND modifiedAt <= :before ORDER BY takenAt, id LIMIT :limit")
     suspend fun nextNew(before: Long, limit: Int): List<Shot>
 
-    /** Zugeordnete Bilder, deren Text noch fehlt (etwa aus schon vorhandenen Sprachordnern). */
-    @Query("SELECT * FROM shots WHERE status = 'ACTIVE' AND text IS NULL ORDER BY id LIMIT :limit")
+    /**
+     * Zugeordnete Bilder, deren Text noch fehlt (etwa aus schon vorhandenen Sprachordnern), danach die mit
+     * vielleicht unvollständigem Text.
+     */
+    @Query("SELECT * FROM shots WHERE $TO_READ ORDER BY text IS NOT NULL, id LIMIT :limit")
     suspend fun nextUnread(limit: Int): List<Shot>
 
     /** Trägt gelesenen Text ein, aber nie über einen von Hand verbesserten. */
-    @Query("UPDATE shots SET text = :text, searchText = :searchText WHERE id = :id AND textIsEdited = 0")
+    @Query("UPDATE shots SET text = :text, searchText = :searchText, readAgain = 0 WHERE id = :id AND textIsEdited = 0")
     suspend fun setText(id: Long, text: String, searchText: String)
+
+    @Query(MARK_INCOMPLETE_TEXTS)
+    suspend fun markIncompleteTexts()
 
     @Query("SELECT COUNT(*) FROM shots WHERE status = 'NEW'")
     suspend fun countNew(): Int
 
-    @Query("SELECT COUNT(*) FROM shots WHERE status = 'ACTIVE' AND text IS NULL")
+    @Query("SELECT COUNT(*) FROM shots WHERE $TO_READ")
     suspend fun countUnread(): Int
 
     @Query("SELECT * FROM shots WHERE status = :status")

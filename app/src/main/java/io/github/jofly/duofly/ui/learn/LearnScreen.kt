@@ -81,6 +81,7 @@ import kotlinx.coroutines.launch
 /** Wohin man vom Lernbildschirm aus kommt. */
 class LearnLinks(
     val shots: () -> Unit,
+    val search: () -> Unit,
     val shot: (Long) -> Unit,
     val edit: (Long) -> Unit,
     val inbox: () -> Unit,
@@ -107,9 +108,9 @@ fun LearnScreen(model: LearnViewModel, actions: ShotActions, links: LearnLinks) 
     val position: @Composable () -> Unit = {
         if (view != null && view.total > 0) PositionButton(view, { isChoosingPosition = true })
     }
-    val bar: @Composable (@Composable () -> Unit) -> Unit = { middle ->
+    val bar: @Composable (Boolean, @Composable () -> Unit) -> Unit = { isRoomy, middle ->
         LearnBar(
-            model, view, inbox, links, middle,
+            model, view, inbox, links, isRoomy, middle,
             onMove = { isChoosingLanguage = true },
             onTrash = { shot?.let { actions.trash(listOf(it.id)) } },
         )
@@ -138,13 +139,14 @@ fun LearnScreen(model: LearnViewModel, actions: ShotActions, links: LearnLinks) 
 
     Surface(Modifier.fillMaxSize(), color = MaterialTheme.colorScheme.surface) {
         BoxWithConstraints(Modifier.windowInsetsPadding(WindowInsets.safeDrawing)) {
+            val maxWidthHere = maxWidth
             val sideWidth = maxWidth * 0.46f
             if (maxWidth > maxHeight) {
                 Row {
                     stage(Modifier.weight(1f).fillMaxHeight())
                     Column(Modifier.width(sideWidth).fillMaxHeight().padding(end = 8.dp)) {
                         // Hier ist es schmal, aber hoch: Die Bildnummer bekommt ihre eigene Zeile.
-                        bar {}
+                        bar(sideWidth >= 300.dp) {}
                         Row(Modifier.align(Alignment.End).padding(end = 16.dp)) { position() }
                         Spacer(Modifier.weight(1f))
                         panel(Modifier.padding(16.dp))
@@ -152,7 +154,7 @@ fun LearnScreen(model: LearnViewModel, actions: ShotActions, links: LearnLinks) 
                 }
             } else {
                 Column(horizontalAlignment = Alignment.CenterHorizontally) {
-                    bar(position)
+                    bar(maxWidthHere >= 400.dp, position)
                     stage(Modifier.weight(1f).fillMaxWidth())
                     panel(Modifier.widthIn(max = 600.dp).padding(start = 12.dp, end = 12.dp, top = 4.dp, bottom = 12.dp))
                 }
@@ -176,6 +178,7 @@ private fun LearnBar(
     view: LearnView?,
     inbox: Int,
     links: LearnLinks,
+    isRoomy: Boolean,
     middle: @Composable () -> Unit,
     onMove: () -> Unit,
     onTrash: () -> Unit,
@@ -188,7 +191,8 @@ private fun LearnBar(
             if (view != null) LanguagePill(view.language, model::counts, model::switchTo)
         }
         middle()
-        IconAction(Icons.Grid, "Alle Bilder", links.shots, isEnabled = view != null)
+        IconAction(Icons.Search, "Suchen", links.search, isEnabled = view != null)
+        if (isRoomy) IconAction(Icons.Grid, "Alle Bilder", links.shots, isEnabled = view != null)
         val shot = view?.shot
         val forImage = if (shot == null) null else "Dieses Bild" to listOf(
             MenuEntry(Icons.Edit, "Bearbeiten") { links.edit(shot.id) },
@@ -196,7 +200,9 @@ private fun LearnBar(
             MenuEntry(Icons.Languages, "Andere Sprache", onClick = onMove),
             MenuEntry(Icons.Trash, "In den Papierkorb", onClick = onTrash),
         )
-        val general = "Sammlung" to listOf(
+        val general = "Sammlung" to listOfNotNull(
+            // Auf schmalen Handys bliebe oben sonst kaum Platz für die Sprache.
+            if (isRoomy || view == null) null else MenuEntry(Icons.Grid, "Alle Bilder", onClick = links.shots),
             MenuEntry(Icons.Inbox, "Eingang", count = inbox, onClick = links.inbox),
             MenuEntry(Icons.Copies, "Doppelte Bilder", onClick = links.duplicates),
             MenuEntry(Icons.Restore, "Papierkorb", onClick = links.trash),

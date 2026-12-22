@@ -20,6 +20,8 @@
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE_DATA_SYNC" />
     <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
     <uses-permission android:name="android.permission.WAKE_LOCK" />
+    <!-- Nach einem Neustart weiter auf neue Screenshots achten. -->
+    <uses-permission android:name="android.permission.RECEIVE_BOOT_COMPLETED" />
 
     <!-- Die Screenshots sollen das Handy nachweislich nie verlassen: kein Internet, auch nicht für Bibliotheken. -->
     <uses-permission
@@ -54,6 +56,17 @@
             android:name=".background.SortService"
             android:exported="false"
             android:foregroundServiceType="dataSync" />
+        <service
+            android:name=".background.SortJob"
+            android:exported="false"
+            android:permission="android.permission.BIND_JOB_SERVICE" />
+        <receiver
+            android:name=".background.BootReceiver"
+            android:exported="false">
+            <intent-filter>
+                <action android:name="android.intent.action.BOOT_COMPLETED" />
+            </intent-filter>
+        </receiver>
 
         <!-- Nutzungsstatistik von ML Kit: ohne Internet zwecklos, also gar nicht erst starten. -->
         <service

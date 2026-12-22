@@ -8,8 +8,8 @@ import androidx.lifecycle.DefaultLifecycleObserver
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleOwner
 import androidx.lifecycle.ProcessLifecycleOwner
+import io.github.jofly.duofly.background.SortJob
 import io.github.jofly.duofly.background.SortService
-import io.github.jofly.duofly.background.SortWorker
 import io.github.jofly.duofly.data.DuoDatabase
 import io.github.jofly.duofly.files.Backup
 import io.github.jofly.duofly.files.Library
@@ -72,10 +72,15 @@ class AppContainer(private val context: Context) {
     fun refresh() {
         if (!StorageAccess.isGranted(context)) return
         scope.launch {
-            val autoSort = db.state().app()?.autoSort ?: true
-            SortWorker.schedule(context, autoSort)
-            sort(autoSort)
+            watchForNewImages()
+            sort(sortNew = db.state().app()?.autoSort ?: true)
         }
+    }
+
+    /** Bittet Android, bei neuen Bildern Bescheid zu geben, sofern das gewünscht und erlaubt ist. */
+    suspend fun watchForNewImages() {
+        val autoSort = db.state().app()?.autoSort ?: true
+        SortJob.schedule(context, isWanted = autoSort && StorageAccess.isGranted(context))
     }
 
     /** Sortiert jetzt ein, auch wenn das automatische Einsortieren aus ist. */
@@ -101,10 +106,15 @@ class AppContainer(private val context: Context) {
     suspend fun sortIfChanged() {
         val state = db.state().app()
         if (!StorageAccess.isGranted(context) || state?.autoSort == false) return
-        val lastScan = state?.lastScanAt ?: 0
+        // Manche Geräte merken sich Änderungen an Ordnern nur auf die Sekunde genau.
+        val lastScan = (state?.lastScanAt ?: 0) - 2_000
         val hasChanged = folders.roots(state?.extraFolders.orEmpty()).any { it.lastModified() > lastScan }
         if (!hasChanged && db.shots().countNew() == 0) return
         sorter.run(minAge = FRESH_IN_BACKGROUND)
+        if (db.shots().countNew() > 0) {
+            delay(FRESH_IN_BACKGROUND)
+            sorter.run(minAge = FRESH_IN_BACKGROUND)
+        }
         reader.release()
     }
 

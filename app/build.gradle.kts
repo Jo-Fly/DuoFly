@@ -20,9 +20,15 @@ android {
         versionCode = 1
         versionName = "1.0.0"
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
-        ndk {
-            // Handys (64 und 32 Bit) sowie der Emulator auf dem PC.
-            abiFilters += listOf("arm64-v8a", "armeabi-v7a", "x86_64")
+    }
+
+    splits {
+        abi {
+            // Eine halb so große Datei für heutige Handys. „universal“ läuft auch auf alten und im Emulator.
+            isEnable = true
+            reset()
+            include("arm64-v8a")
+            isUniversalApk = true
         }
     }
 
@@ -53,6 +59,8 @@ android {
 
     packaging {
         resources.excludes += "/META-INF/{AL2.0,LGPL2.1}"
+        // Android mit 32-Bit-Intel-Prozessor gibt es praktisch nicht.
+        jniLibs.excludes += "lib/x86/**"
     }
 }
 

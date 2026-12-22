@@ -50,7 +50,7 @@ Lernstand, Bewertungen und Notizen sichert die App in `Documents/DuoFly/duofly-s
 
 ## Installieren
 
-1. `app-release.apk` aufs Handy kopieren und öffnen. Android fragt einmal, ob es Apps aus dieser Quelle installieren darf.
+1. `app-arm64-v8a-release.apk` aufs Handy kopieren und öffnen. Android fragt einmal, ob es Apps aus dieser Quelle installieren darf. Für alte 32-Bit-Handys und den Emulator gibt es `app-universal-release.apk`.
 2. Beim ersten Start den Zugriff auf alle Dateien erlauben (bis Android 10: auf Speicher). Den braucht die App, weil Android die Screenshots anlegt und fremde Dateien sonst nicht verschoben werden dürfen.
 
 Die App hat keine Internet-Berechtigung. Die Texterkennung läuft auf dem Handy.
@@ -63,7 +63,7 @@ Android Studio mit SDK-Plattform 37.2 und JDK 21 oder neuer.
 
 ```
 gradlew testDebugUnitTest    # Tests
-gradlew assembleRelease      # app/build/outputs/apk/release/app-release.apk
+gradlew assembleRelease      # beide APKs, in app/build/outputs/apk/release/
 ```
 
 Die Release-Fassung ist mit dem Debug-Schlüssel des jeweiligen PCs signiert. Ein Update lässt sich deshalb nur vom selben PC aus darüberinstallieren; sonst erst deinstallieren, der Lernstand kommt aus der Sicherung zurück. Für den Play Store wäre ein eigener Schlüssel nötig.

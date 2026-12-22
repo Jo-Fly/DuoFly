@@ -37,7 +37,8 @@ enum class ShotFilter(val label: String, val matches: (ShotTile) -> Boolean) {
 
 class ShotsState(
     val language: Language,
-    /** Wie viele Bilder jeder Filter übrig lässt. */
+    val isEmpty: Boolean,
+    /** Wie viele der gesuchten Bilder jeder Filter übrig lässt. */
     val counts: Map<ShotFilter, Int>,
     val tiles: List<Tile>,
     /** Das Bild, bei dem man gerade lernt. */
@@ -62,9 +63,15 @@ class ShotsViewModel(private val app: AppContainer) : ViewModel() {
         snapshotFlow { filter },
     ) { (language, all), markedId, search, filter ->
         val words = TextKey.of(search).split(' ').filter { it.isNotEmpty() }
-        val tiles = all.mapIndexed { index, tile -> Tile(tile, rank = index + 1) }
-            .filter { filter.matches(it.shot) && (words.isEmpty() || keys.of(it.shot).containsAll(words)) }
-        ShotsState(language, ShotFilter.entries.associateWith { f -> all.count(f.matches) }, tiles, markedId)
+        val found = all.mapIndexed { index, tile -> Tile(tile, rank = index + 1) }
+            .filter { words.isEmpty() || keys.of(it.shot).containsAll(words) }
+        ShotsState(
+            language,
+            isEmpty = all.isEmpty(),
+            counts = ShotFilter.entries.associateWith { f -> found.count { f.matches(it.shot) } },
+            tiles = found.filter { filter.matches(it.shot) },
+            markedId,
+        )
     }.flowOn(Dispatchers.Default).stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), null)
 
     private fun String.containsAll(words: List<String>) = words.all { it in this }

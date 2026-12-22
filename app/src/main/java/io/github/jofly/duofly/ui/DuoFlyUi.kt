@@ -93,7 +93,9 @@ fun DuoFlyUi(app: AppContainer, learn: LearnViewModel) {
     var hasAccess by remember { mutableStateOf(StorageAccess.isGranted(context)) }
     // Die Freigabe kann man in den Einstellungen jederzeit geben und wieder nehmen.
     LifecycleResumeEffect(Unit) {
-        hasAccess = StorageAccess.isGranted(context)
+        val isGranted = StorageAccess.isGranted(context)
+        if (isGranted && !hasAccess) app.refresh()
+        hasAccess = isGranted
         onPauseOrDispose { }
     }
 

@@ -149,7 +149,7 @@ private fun Set<Long>.inOrderOf(tiles: List<Tile>) = tiles.map { it.shot.id }.fi
 private fun Tiles(state: ShotsState, selection: Selection, model: ShotsViewModel, onOpen: (Long) -> Unit) {
     val isWhole = model.search.isBlank() && model.filter == ShotFilter.ALL
     if (state.tiles.isEmpty()) {
-        if (state.counts[ShotFilter.ALL] == 0) {
+        if (state.isEmpty) {
             EmptyPage(
                 "Noch keine Bilder in ${state.language.label}",
                 "Mach in Duolingo Screenshots, sie landen von selbst hier.",

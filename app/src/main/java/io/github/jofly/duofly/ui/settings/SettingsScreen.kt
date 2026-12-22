@@ -1,6 +1,8 @@
 package io.github.jofly.duofly.ui.settings
 
 import android.content.ActivityNotFoundException
+import android.content.Context
+import android.content.Intent
 import android.net.Uri
 import android.provider.DocumentsContract
 import androidx.activity.compose.rememberLauncherForActivityResult
@@ -66,7 +68,14 @@ class SettingsViewModel(private val app: AppContainer) : ViewModel() {
     /** Ordner, die die App ohne Zutun kennt. */
     fun usualFolders(): List<String> = app.folders.usual().map(::shortPath)
 
-    fun shortPath(file: File): String = file.path.removePrefix(app.folders.storage.path + File.separator)
+    fun shortPath(file: File): String {
+        val storage = app.folders.storage
+        return when {
+            file == storage -> "Ganzer Gerätespeicher"
+            file.startsWith(storage) -> file.toRelativeString(storage)
+            else -> ("SD-Karte/" + file.path.removePrefix("/storage/").substringAfter('/', "")).trimEnd('/')
+        }
+    }
 
     fun setAutoSort(isOn: Boolean) {
         app.scope.launch {
@@ -112,7 +121,7 @@ fun SettingsScreen(model: SettingsViewModel, onBack: () -> Unit, onIgnored: () -
     val ignored by model.ignored.collectAsStateWithLifecycle()
     val progress by model.progress.collectAsStateWithLifecycle()
     var showsLicences by remember { mutableStateOf(false) }
-    val picker = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocumentTree()) { it?.let(model::addFolder) }
+    val picker = rememberLauncherForActivityResult(PickFolder()) { it?.let(model::addFolder) }
 
     Surface(Modifier.fillMaxSize(), color = MaterialTheme.colorScheme.surface) {
         Column(Modifier.windowInsetsPadding(WindowInsets.safeDrawing)) {
@@ -180,6 +189,12 @@ internal fun ago(time: Long, now: Long = System.currentTimeMillis()): String {
         minutes < 48 * 60 -> "gestern"
         else -> "vor ${minutes / (24 * 60)} Tagen"
     }
+}
+
+/** Altes Android versteckt den Gerätespeicher sonst hinter einem Menüpunkt. */
+private class PickFolder : ActivityResultContracts.OpenDocumentTree() {
+    override fun createIntent(context: Context, input: Uri?): Intent =
+        super.createIntent(context, input).putExtra("android.content.extra.SHOW_ADVANCED", true)
 }
 
 // --- Bausteine ---

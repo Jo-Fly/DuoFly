@@ -43,12 +43,13 @@ class FilesTest {
 
         val found = ScreenshotFolders(storage.root).scan(emptyList()).images.associateBy { it.file.name }
 
-        assertEquals(setOf("neu.jpg", "a.png", "b.png", "c.jpg", "d.webp"), found.keys)
+        assertEquals(setOf("neu.jpg", "a.png", "b.png", "c.jpg", "d.webp", "weg.jpg"), found.keys)
         assertNull(found.getValue("neu.jpg").language)
         assertEquals(Language.LATIN, found.getValue("a.png").language)
         assertEquals(Language.LATIN, found.getValue("b.png").language)
         assertEquals(Language.GREEK, found.getValue("d.webp").language)
         assertTrue(found.getValue("c.jpg").isInDuolingoFolder)
+        assertEquals(listOf("weg.jpg"), found.values.filter { it.isInTrash }.map { it.file.name })
     }
 
     @Test

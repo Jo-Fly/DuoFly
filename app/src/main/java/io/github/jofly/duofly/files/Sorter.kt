@@ -71,6 +71,7 @@ class Sorter(
         if (!running.tryLock()) return false
         try {
             _progress.value = SortProgress.Searching
+            val startedAt = clock()
             backup?.restoreFolders()
             sync()
             backup?.restore()
@@ -80,7 +81,8 @@ class Sorter(
             library.exclusively { library.flushGallery() }
             db.withTransaction {
                 val state = db.state().app() ?: AppState()
-                db.state().saveApp(state.copy(lastScanAt = clock()))
+                // Der Beginn zählt: Was während des Einsortierens dazukam, hat dieser Rundgang nicht gesehen.
+                db.state().saveApp(state.copy(lastScanAt = startedAt))
             }
             return true
         } finally {
@@ -98,7 +100,7 @@ class Sorter(
         val knownPaths = known.mapTo(HashSet()) { it.path }
         val foundPaths = scan.images.associateBy { it.file.path }
 
-        val gone = known.filter { it.status != ShotStatus.TRASHED && it.path !in foundPaths && scan.misses(it.path) }
+        val gone = known.filter { it.path !in foundPaths && scan.misses(it.path) }
         val lost = gone.groupByTo(HashMap()) { it.fingerprint }
         val fresh = ArrayList<FoundImage>()
         val moved = ArrayList<Pair<ShotFile, FoundImage>>()
@@ -126,9 +128,14 @@ class Sorter(
             shot.copy(
                 path = image.file.path,
                 language = language,
-                status = if (language != null) ShotStatus.ACTIVE else shot.status,
+                status = when {
+                    image.isInTrash -> ShotStatus.TRASHED
+                    language != null -> ShotStatus.ACTIVE
+                    shot.status == ShotStatus.TRASHED -> ShotStatus.UNSURE
+                    else -> shot.status
+                },
                 position = if (changesLanguage) shots.lastPosition(language!!) + 1 else shot.position,
-                trashedAt = null,
+                trashedAt = if (image.isInTrash) clock() else null,
             ),
         )
     }
@@ -139,7 +146,7 @@ class Sorter(
             ShotStatus.ACTIVE -> shots.byId(file.id)?.let {
                 shots.update(it.copy(status = ShotStatus.MISSING, trashedAt = clock()))
             }
-            ShotStatus.MISSING, ShotStatus.TRASHED -> Unit
+            ShotStatus.MISSING -> Unit
             else -> shots.delete(file.id)
         }
     }
@@ -168,6 +175,7 @@ class Sorter(
                 Shot(
                     path = image.file.path,
                     status = when {
+                        image.isInTrash -> ShotStatus.TRASHED
                         language != null -> ShotStatus.ACTIVE
                         hints.saysOtherApp && !image.isInDuolingoFolder -> ShotStatus.IGNORED
                         else -> ShotStatus.NEW
@@ -177,6 +185,7 @@ class Sorter(
                     takenAt = hints.takenAt ?: image.modifiedAt,
                     modifiedAt = image.modifiedAt,
                     sizeBytes = image.sizeBytes,
+                    trashedAt = if (image.isInTrash) clock() else null,
                 )
             }
         rows.chunked(200).forEach { shots.insertAll(it) }

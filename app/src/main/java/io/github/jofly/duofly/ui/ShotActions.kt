@@ -30,13 +30,10 @@ class ShotActions(private val app: AppContainer) {
     fun renameAll(ids: List<Long>, base: String) = act(ids, { "${images(it)} umbenannt" }) { library.renameAll(ids, base) }
 
     fun keepOnly(keepId: Long, others: List<Long>) =
-        act(others + keepId, { "${images(it)} im Papierkorb" }) { library.keepOnly(keepId, others) }
+        keepFirstOfEach(listOf(listOf(keepId) + others))
 
-    /** Behält aus jeder Gruppe das erste Bild. */
-    fun keepFirstOfEach(groups: List<List<Long>>) = act(groups.flatten(), { "${images(it)} im Papierkorb" }) {
-        val outcomes = groups.map { library.keepOnly(it.first(), it.drop(1)) }
-        Outcome(outcomes.flatMap { it.done }, outcomes.sumOf { it.failed })
-    }
+    fun keepFirstOfEach(groups: List<List<Long>>) =
+        act(groups.flatten(), { "${images(it)} im Papierkorb" }) { library.keepFirstOfEach(groups) }
 
     fun resetRating(shot: Shot) {
         app.scope.launch {
@@ -47,6 +44,7 @@ class ShotActions(private val app: AppContainer) {
 
     private fun act(ids: List<Long>, text: (Int) -> String, action: suspend () -> Outcome) {
         app.scope.launch {
+            if (ids.size > MANY) app.messages.show("Das dauert einen Moment …")
             val before = ids.chunked(500).flatMap { app.db.shots().byIds(it) }
             val outcome = action()
             tell(outcome, text) { library.putBack(before) }
@@ -70,5 +68,6 @@ class ShotActions(private val app: AppContainer) {
 
     private companion object {
         const val UNDO = "Rückgängig"
+        const val MANY = 100
     }
 }

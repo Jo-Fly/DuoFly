@@ -48,6 +48,7 @@ class SorterTest {
             found != null -> Reading(Reading.Origin.DUOLINGO, found, null, words.drop(1).joinToString(" "))
             words[0] == "kaputt" -> throw IllegalStateException("Erkennung gescheitert")
             words[0] == "unklar" -> Reading(Reading.Origin.DUOLINGO, null, neighbour, "")
+            words[0] == "langsam" -> Reading(Reading.Origin.DUOLINGO, Language.LATIN, null, "").also { now += 60_000 }
             else -> Reading(if (isKnownDuolingo) Reading.Origin.DUOLINGO else Reading.Origin.SOMETHING_ELSE, null, null, "")
         }
     }
@@ -123,6 +124,15 @@ class SorterTest {
         sorter.run()
         assertEquals(3, db.shots().byStatus(ShotStatus.UNSURE).size)
         assertEquals(5, db.shots().countNew())
+    }
+
+    @Test
+    fun `was während des Einsortierens dazukommt, gilt nicht als schon gesehen`() = runBlocking {
+        image("Screenshot_20261201_100000_Duolingo.jpg", "langsam")
+        val startedAt = now
+        sorter.run()
+        assertEquals(startedAt + 60_000, now)
+        assertEquals(startedAt, db.state().app()?.lastScanAt)
     }
 
     @Test
@@ -256,6 +266,46 @@ class SorterTest {
     }
 
     @Test
+    fun `was von einer früheren Installation im Papierkorb liegt, taucht dort auf und wird später geleert`() = runBlocking {
+        image("${ScreenshotFolders.TRASH}/a.jpg", "la vetus")
+        sorter.run()
+        assertEquals(ShotStatus.TRASHED, shot("a.jpg").status)
+        assertEquals(now, shot("a.jpg").trashedAt)
+        now += 31L * 24 * 60 * 60 * 1000
+        sorter.run()
+        assertTrue(db.shots().all().isEmpty())
+        assertEquals(0, File(screenshots, ScreenshotFolders.TRASH).listFiles()!!.size)
+    }
+
+    @Test
+    fun `bricht die App zwischen Datei und Eintrag ab, findet der Abgleich das Bild mit Bewertung wieder`() = runBlocking {
+        val file = image("Latein/a.jpg", "x prima")
+        sorter.run()
+        val before = shot("a.jpg").copy(memory = Memory(3, 0, 5, null, now)).also { db.shots().update(it) }
+        val trash = File(screenshots, ScreenshotFolders.TRASH).apply { mkdirs() }
+        assertTrue(file.renameTo(File(trash, "a.jpg")))
+        sorter.run()
+        assertEquals(ShotStatus.TRASHED, shot("a.jpg").status)
+        assertEquals(before.memory, shot("a.jpg").memory)
+
+        assertTrue(File(trash, "a.jpg").renameTo(file))
+        sorter.run()
+        assertEquals(before, shot("a.jpg"))
+    }
+
+    @Test
+    fun `viele Bilder auf einmal wegwerfen und zurückholen`() = runBlocking {
+        repeat(60) { image("Latein/bild$it.jpg", "x satz ${it / 3}") }
+        sorter.run()
+        val before = db.shots().all()
+        val groups = before.groupBy { it.text }.values.map { group -> group.map { it.id } }
+        assertEquals(40, library.keepFirstOfEach(groups).done.size)
+        assertEquals(groups.map { it.first() }.toSet(), db.shots().byStatus(ShotStatus.ACTIVE).map { it.id }.toSet())
+        assertEquals(60, library.putBack(before).done.size)
+        assertEquals(before, db.shots().all())
+    }
+
+    @Test
     fun `Umziehen in eine andere Sprache rechnet die Rückkehr um`() = runBlocking {
         image("Latein/a.jpg", "x prima")
         sorter.run()
@@ -372,7 +422,7 @@ class SorterTest {
         sorter.run()
         db.shots().update(shot("a.jpg").copy(note = "Endung!", memory = Memory(9, 6, null, now, now - 10)))
         db.shots().update(shot("b.jpg").copy(note = "Dativ", memory = Memory(2, 0, 3, null, now)))
-        library.keepOnly(shot("a.jpg").id, listOf(shot("b.jpg").id))
+        library.keepFirstOfEach(listOf(listOf(shot("a.jpg").id, shot("b.jpg").id)))
         assertEquals("Endung!\nDativ", shot("a.jpg").note)
         assertEquals(2, shot("a.jpg").memory?.rating)
         assertEquals(ShotStatus.TRASHED, shot("b.jpg").status)

@@ -2,6 +2,7 @@ package io.github.jofly.duofly.files
 
 import io.github.jofly.duofly.data.Language
 import java.io.File
+import java.util.concurrent.ConcurrentHashMap
 
 /** Eine gefundene Bilddatei und was ihr Ordner über sie verrät. */
 data class FoundImage(
@@ -12,6 +13,8 @@ data class FoundImage(
     val language: Language?,
     /** Liegt in einem Ordner, der nach Duolingo benannt ist. */
     val isInDuolingoFolder: Boolean,
+    /** Liegt im Papierkorb der App, etwa seit einer früheren Installation. */
+    val isInTrash: Boolean = false,
 )
 
 /** Ergebnis eines Rundgangs durch die Ordner. */
@@ -29,6 +32,7 @@ class FolderScan(
  * weiterbenutzt.
  */
 class ScreenshotFolders(val storage: File) {
+    private val foreignNames = ConcurrentHashMap<Pair<File, Language>, File>()
 
     /** Übliche Orte; Samsung und Xiaomi nehmen DCIM, Google und die meisten anderen Pictures. */
     fun usual(): List<File> = USUAL.map { File(storage, it) }.filter { it.isDirectory }
@@ -43,10 +47,19 @@ class ScreenshotFolders(val storage: File) {
         val images = LinkedHashMap<String, FoundImage>()
         val readable = ArrayList<File>()
 
+        fun add(file: File, language: Language?, isDuolingo: Boolean, isInTrash: Boolean = false) {
+            val size = file.length()
+            if (size > 0) images[file.path] =
+                FoundImage(file, size, file.lastModified(), language, isDuolingo, isInTrash)
+        }
+
         fun visit(folder: File, language: Language?, isDuolingo: Boolean, depth: Int) {
             val children = folder.listFiles() ?: return
             readable += folder
             for (child in children) {
+                if (child.name == TRASH) {
+                    child.listFiles()?.filter(::isImage)?.forEach { add(it, null, isDuolingo = true, isInTrash = true) }
+                }
                 if (child.name.startsWith(".")) continue
                 if (child.isDirectory) {
                     val own = Language.ofFolder(child.name)
@@ -58,9 +71,7 @@ class ScreenshotFolders(val storage: File) {
                         "duolingo" in child.name.lowercase() -> visit(child, null, isDuolingo = true, depth + 1)
                     }
                 } else if (isImage(child)) {
-                    val size = child.length()
-                    if (size > 0) images[child.path] =
-                        FoundImage(child, size, child.lastModified(), language, isDuolingo)
+                    add(child, language, isDuolingo)
                 }
             }
         }
@@ -72,10 +83,15 @@ class ScreenshotFolders(val storage: File) {
 
     /** Der Ordner einer Sprache unterhalb von [root]; ein vorhandener passender wird weiterbenutzt. */
     fun languageFolder(root: File, language: Language): File {
+        val usual = File(root, language.label)
+        if (usual.isDirectory) return usual
+        // Gemerkt, denn in [root] können tausende neue Bilder liegen; für jedes alle durchzusehen, dauert.
+        foreignNames[root to language]?.takeIf { it.isDirectory }?.let { return it }
         val existing = root.listFiles()
-            ?.filter { it.isDirectory && !it.name.startsWith(".") && Language.ofFolder(it.name) == language }
-            ?.minByOrNull { if (it.name == language.label) 0 else 1 }
-        return existing ?: File(root, language.label)
+            ?.find { it.isDirectory && !it.name.startsWith(".") && Language.ofFolder(it.name) == language }
+            ?: return usual
+        foreignNames[root to language] = existing
+        return existing
     }
 
     /** Der Hauptordner, zu dem eine Datei gehört. */

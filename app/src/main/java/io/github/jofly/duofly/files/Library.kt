@@ -264,18 +264,25 @@ class Library(
     }
 
     /**
-     * Behält aus einer Gruppe gleicher Bilder eines und wirft die anderen in den Papierkorb. Was man
+     * Behält aus jeder Gruppe gleicher Bilder das erste und wirft die anderen in den Papierkorb. Was man
      * über die anderen schon wusste, geht nicht verloren: letzte Bewertung und Notiz ziehen um.
      */
-    suspend fun keepOnly(keepId: Long, others: List<Long>): Outcome {
-        val rest = shots.byIds(others - keepId)
-        val kept = shots.byId(keepId) ?: return Outcome.NOTHING
+    suspend fun keepFirstOfEach(groups: List<List<Long>>): Outcome {
+        val spare = ArrayList<Long>()
         exclusively {
-            val memory = (rest + kept).mapNotNull { it.memory }.maxByOrNull { it.ratedAt }
-            val notes = (listOf(kept) + rest).map { it.note }.filter { it.isNotEmpty() }.distinct()
-            shots.update(kept.copy(memory = memory, note = notes.joinToString("\n")))
+            for (bundle in groups.chunked(BUNDLE)) db.withTransaction {
+                for (ids in bundle) {
+                    val known = ids.chunked(500).flatMap { shots.byIds(it) }.associateBy { it.id }
+                    val kept = known[ids.first()] ?: continue
+                    val all = ids.mapNotNull(known::get)
+                    val notes = all.map { it.note }.filter { it.isNotEmpty() }.distinct()
+                    val memory = all.mapNotNull { it.memory }.maxByOrNull { it.ratedAt }
+                    shots.update(kept.copy(memory = memory, note = notes.joinToString("\n")))
+                    spare += ids - kept.id
+                }
+            }
         }
-        return trash(rest.map { it.id })
+        return trash(spare)
     }
 
     // --- Hilfen ---
@@ -283,15 +290,18 @@ class Library(
     private suspend fun forEachShot(ids: List<Long>, action: suspend (Shot) -> Unit): Outcome = exclusively {
         val done = ArrayList<Long>()
         var failed = 0
-        for (id in ids) {
-            val shot = shots.byId(id) ?: continue
-            try {
-                action(shot)
-                done += id
-            } catch (e: IOException) {
-                failed++
-            } catch (e: SecurityException) {
-                failed++
+        // Nach jedem Speichern rechnen alle offenen Ansichten neu; in Bündeln gehen hunderte Bilder schnell.
+        for (bundle in ids.chunked(BUNDLE)) db.withTransaction {
+            for (id in bundle) {
+                val shot = shots.byId(id) ?: continue
+                try {
+                    action(shot)
+                    done += id
+                } catch (e: IOException) {
+                    failed++
+                } catch (e: SecurityException) {
+                    failed++
+                }
             }
         }
         flushGallery()
@@ -312,6 +322,7 @@ class Library(
 
     companion object {
         const val TRASH_DAYS = 30L
+        private const val BUNDLE = 25
         private const val MISSING_DAYS = 90L
         private const val DAY = 24 * 60 * 60 * 1000L
     }

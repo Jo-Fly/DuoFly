@@ -7,8 +7,7 @@ import io.github.jofly.duofly.data.DuoDatabase
 import io.github.jofly.duofly.data.Language
 import io.github.jofly.duofly.data.Shot
 import io.github.jofly.duofly.data.ShotStatus
-import io.github.jofly.duofly.learn.LearnRepository
-import io.github.jofly.duofly.learn.Memory
+import io.github.jofly.duofly.data.QuizState
 import io.github.jofly.duofly.recognize.Reading
 import java.io.File
 import kotlinx.coroutines.flow.first
@@ -170,8 +169,8 @@ class SorterTest {
     fun `Bewertung bleibt, wenn die Datei außerhalb der App verschoben wird`() = runBlocking {
         image("Latein/a.jpg", "x prima")
         sorter.run()
-        val memory = Memory(3, 1, dueStep = 9, dueAt = null, ratedAt = now)
-        db.shots().update(shot("a.jpg").copy(memory = memory, note = "wichtig"))
+        val quiz = QuizState(3, now, onLearnRoll = true, tasksBlocked = 2)
+        db.shots().update(shot("a.jpg").copy(quiz = quiz, note = "wichtig"))
 
         val griechisch = File(screenshots, "Griechisch").apply { mkdirs() }
         assertTrue(File(screenshots, "Latein/a.jpg").renameTo(File(griechisch, "a.jpg")))
@@ -180,7 +179,7 @@ class SorterTest {
         val moved = shot("a.jpg")
         assertEquals(Language.GREEK, moved.language)
         assertEquals("wichtig", moved.note)
-        assertEquals(memory, moved.memory)
+        assertEquals(quiz, moved.quiz)
         assertEquals(1, db.shots().all().size)
     }
 
@@ -188,7 +187,7 @@ class SorterTest {
     fun `verschwundene Bilder verlassen die Reihe und kommen mit Bewertung wieder`() = runBlocking {
         val file = image("Latein/a.jpg", "x prima")
         sorter.run()
-        db.shots().update(shot("a.jpg").copy(memory = Memory(8, 5, null, now, now)))
+        db.shots().update(shot("a.jpg").copy(quiz = QuizState(8, now)))
         val content = file.readText()
         file.delete()
         sorter.run()
@@ -196,7 +195,7 @@ class SorterTest {
         image("Latein/a.jpg", content)
         sorter.run()
         assertEquals(ShotStatus.ACTIVE, shot("a.jpg").status)
-        assertEquals(8, shot("a.jpg").memory?.rating)
+        assertEquals(8, shot("a.jpg").quiz.rating)
     }
 
     @Test
@@ -218,7 +217,7 @@ class SorterTest {
         image("Latein/a.jpg", "x prima")
         image("Latein/b.jpg", "x secunda")
         sorter.run()
-        val before = shot("a.jpg").copy(memory = Memory(2, 0, 4, null, now)).also { db.shots().update(it) }
+        val before = shot("a.jpg").copy(quiz = QuizState(2, now)).also { db.shots().update(it) }
         assertEquals(1, library.trash(listOf(before.id)).done.size)
         val trashed = shot("a.jpg")
         assertEquals(ShotStatus.TRASHED, trashed.status)
@@ -238,7 +237,7 @@ class SorterTest {
         library.addFolder(File(storage.root, "Alt").path)
         sorter.run()
         assertEquals(2, db.shots().byStatus(ShotStatus.ACTIVE).size)
-        db.shots().update(shot("a.png").copy(memory = Memory(3, 0, 5, null, now)))
+        db.shots().update(shot("a.png").copy(quiz = QuizState(3, now)))
 
         library.removeFolder(File(storage.root, "Alt").path)
         sorter.run()
@@ -248,7 +247,7 @@ class SorterTest {
         library.addFolder(File(storage.root, "Alt").path)
         sorter.run()
         assertEquals(ShotStatus.ACTIVE, shot("a.png").status)
-        assertEquals(3, shot("a.png").memory?.rating)
+        assertEquals(3, shot("a.png").quiz.rating)
     }
 
     @Test
@@ -281,12 +280,12 @@ class SorterTest {
     fun `bricht die App zwischen Datei und Eintrag ab, findet der Abgleich das Bild mit Bewertung wieder`() = runBlocking {
         val file = image("Latein/a.jpg", "x prima")
         sorter.run()
-        val before = shot("a.jpg").copy(memory = Memory(3, 0, 5, null, now)).also { db.shots().update(it) }
+        val before = shot("a.jpg").copy(quiz = QuizState(3, now)).also { db.shots().update(it) }
         val trash = File(screenshots, ScreenshotFolders.TRASH).apply { mkdirs() }
         assertTrue(file.renameTo(File(trash, "a.jpg")))
         sorter.run()
         assertEquals(ShotStatus.TRASHED, shot("a.jpg").status)
-        assertEquals(before.memory, shot("a.jpg").memory)
+        assertEquals(before.quiz, shot("a.jpg").quiz)
 
         assertTrue(File(trash, "a.jpg").renameTo(file))
         sorter.run()
@@ -306,18 +305,14 @@ class SorterTest {
     }
 
     @Test
-    fun `Umziehen in eine andere Sprache rechnet die Rückkehr um`() = runBlocking {
+    fun `Umziehen in eine andere Sprache behält die Bewertung, aber nicht den Platz auf der Lernrolle`() = runBlocking {
         image("Latein/a.jpg", "x prima")
         sorter.run()
-        val learn = LearnRepository(db)
-        learn.switchTo(Language.LATIN)
-        val state = db.state()
-        state.saveBookmark(state.bookmark(Language.LATIN)!!.copy(step = 100))
-        db.shots().update(shot("a.jpg").copy(memory = Memory(3, 1, dueStep = 107, dueAt = null, ratedAt = now)))
+        db.shots().update(shot("a.jpg").copy(quiz = QuizState(3, now, onLearnRoll = true, tasksBlocked = 2)))
         library.assign(listOf(shot("a.jpg").id), Language.ITALIAN)
         val moved = shot("a.jpg")
         assertEquals(Language.ITALIAN, moved.language)
-        assertEquals(7L, moved.memory?.dueStep)
+        assertEquals(QuizState(3, now, onLearnRoll = false, tasksBlocked = 2), moved.quiz)
         assertTrue(File(screenshots, "Italienisch/a.jpg").exists())
     }
 
@@ -336,17 +331,17 @@ class SorterTest {
         val original = image("Latein/a.jpg", "x prima")
         val modified = original.lastModified()
         sorter.run()
-        val memory = Memory(4, 1, 5, null, now)
-        db.shots().update(shot("a.jpg").copy(memory = memory))
+        val quiz = QuizState(4, now, tasksBlocked = 3)
+        db.shots().update(shot("a.jpg").copy(quiz = quiz))
         val id = shot("a.jpg").id
         assertTrue(library.replaceImage(id, "jpg") { it.writeText("zugeschnitten") })
         val edited = db.shots().byId(id)!!
         assertEquals("zugeschnitten", edited.file.readText())
         assertEquals(modified, edited.file.lastModified())
-        assertEquals(memory, edited.memory)
+        assertEquals(quiz, edited.quiz)
         val old = db.shots().byStatus(ShotStatus.TRASHED).single()
         assertEquals("x prima", old.file.readText())
-        assertNull(old.memory)
+        assertNull(old.quiz.rating)
         sorter.run()
         assertEquals("Der Abgleich hält das neue Bild nicht für ein fremdes", 2, db.shots().all().size)
     }
@@ -420,11 +415,11 @@ class SorterTest {
         image("Latein/a.jpg", "x idem")
         image("Latein/b.jpg", "x idem")
         sorter.run()
-        db.shots().update(shot("a.jpg").copy(note = "Endung!", memory = Memory(9, 6, null, now, now - 10)))
-        db.shots().update(shot("b.jpg").copy(note = "Dativ", memory = Memory(2, 0, 3, null, now)))
+        db.shots().update(shot("a.jpg").copy(note = "Endung!", quiz = QuizState(9, now - 10)))
+        db.shots().update(shot("b.jpg").copy(note = "Dativ", quiz = QuizState(2, now)))
         library.keepFirstOfEach(listOf(listOf(shot("a.jpg").id, shot("b.jpg").id)))
         assertEquals("Endung!\nDativ", shot("a.jpg").note)
-        assertEquals(2, shot("a.jpg").memory?.rating)
+        assertEquals(2, shot("a.jpg").quiz.rating)
         assertEquals(ShotStatus.TRASHED, shot("b.jpg").status)
     }
 

@@ -50,6 +50,7 @@ import io.github.jofly.duofly.ui.IconAction
 import io.github.jofly.duofly.ui.Icons
 import io.github.jofly.duofly.ui.PageBar
 import io.github.jofly.duofly.ui.images
+import io.github.jofly.duofly.ui.learn.LearnRollSize
 import java.io.File
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
@@ -66,7 +67,18 @@ class SettingsViewModel(private val app: AppContainer) : ViewModel() {
     val progress: StateFlow<SortProgress> = app.sorter.progress
 
     /** Ordner, die die App ohne Zutun kennt. */
-    fun usualFolders(): List<String> = app.folders.usual().map(::shortPath)
+    fun usualFolders(): List<File> = app.folders.usual()
+
+    fun setFolderUsed(folder: File, isUsed: Boolean) {
+        app.scope.launch {
+            app.library.setFolderSkipped(folder.path, isSkipped = !isUsed)
+            if (isUsed) app.refresh()
+        }
+    }
+
+    fun setLearnRollSize(size: Int) {
+        app.scope.launch { app.learn.setLearnRollSize(size) }
+    }
 
     fun shortPath(file: File): String {
         val storage = app.folders.storage
@@ -116,7 +128,7 @@ class SettingsViewModel(private val app: AppContainer) : ViewModel() {
 }
 
 @Composable
-fun SettingsScreen(model: SettingsViewModel, onBack: () -> Unit, onIgnored: () -> Unit) {
+fun SettingsScreen(model: SettingsViewModel, onBack: () -> Unit, onIgnored: () -> Unit, onHelp: () -> Unit) {
     val state by model.state.collectAsStateWithLifecycle()
     val ignored by model.ignored.collectAsStateWithLifecycle()
     val progress by model.progress.collectAsStateWithLifecycle()
@@ -127,6 +139,12 @@ fun SettingsScreen(model: SettingsViewModel, onBack: () -> Unit, onIgnored: () -
         Column(Modifier.windowInsetsPadding(WindowInsets.safeDrawing)) {
             PageBar("Einstellungen", onBack)
             Column(Modifier.verticalScroll(rememberScrollState()).padding(horizontal = 16.dp), Arrangement.spacedBy(20.dp)) {
+                Group("Lernen") {
+                    entry(Icons.Help, "Hilfe", "Fragentopf, Lernrolle, Bewertung, Gesten, Gruppen", onClick = onHelp)
+                }
+                Surface(shape = MaterialTheme.shapes.large, color = rowColor) {
+                    LearnRollSize(state.learnRollSize, model::setLearnRollSize, Modifier.padding(16.dp))
+                }
                 Group("Einsortieren") {
                     toggle(
                         "Neue Screenshots von selbst einsortieren", "Auch wenn die App zu ist, wenige Minuten nach der Aufnahme",
@@ -135,7 +153,7 @@ fun SettingsScreen(model: SettingsViewModel, onBack: () -> Unit, onIgnored: () -
                     entry(
                         Icons.Search, "Jetzt suchen",
                         when (val now = progress) {
-                            is SortProgress.Counted -> SortService.describe(now)
+                            is SortProgress.Counted -> "${SortService.title(now)}: ${SortService.describe(now)}"
                             SortProgress.Searching -> "Ordner werden durchgesehen"
                             SortProgress.Idle -> state.lastScanAt.takeIf { it > 0 }?.let { "Zuletzt ${ago(it)}" }
                         },
@@ -144,7 +162,14 @@ fun SettingsScreen(model: SettingsViewModel, onBack: () -> Unit, onIgnored: () -
                     entry(Icons.Exclude, "Nicht einsortiert", notDuolingo(ignored), onClick = onIgnored)
                 }
                 Group("Ordner") {
-                    for (folder in model.usualFolders()) entry(Icons.Folder, folder, "Wird immer durchgesehen")
+                    for (folder in model.usualFolders()) {
+                        val isUsed = folder.path !in state.skippedFolders
+                        toggle(
+                            model.shortPath(folder),
+                            if (isUsed) "Neue Screenshots werden hier gesucht" else "Abgewählt. Schon einsortierte Bilder bleiben.",
+                            isUsed,
+                        ) { model.setFolderUsed(folder, it) }
+                    }
                     for (folder in state.extraFolders) entry(
                         Icons.Folder, model.shortPath(File(folder)), "Von dir hinzugefügt",
                         trailing = { IconAction(Icons.Close, "Ordner entfernen", { model.removeFolder(folder) }) },

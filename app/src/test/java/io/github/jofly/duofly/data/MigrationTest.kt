@@ -19,9 +19,9 @@ import org.robolectric.annotation.Config
 class MigrationTest {
     private val context = ApplicationProvider.getApplicationContext<Context>()
 
-    /** Legt die Datenbank genauso an, wie Version 1.0 es getan hat. */
-    private fun createVersion1(): SQLiteDatabase {
-        val schema = JSONObject(File("schemas/${DuoDatabase::class.java.name}/1.json").readText()).getJSONObject("database")
+    /** Legt die Datenbank genauso an, wie es die alte Version der App getan hat. */
+    private fun create(version: Int): SQLiteDatabase {
+        val schema = JSONObject(File("schemas/${DuoDatabase::class.java.name}/$version.json").readText()).getJSONObject("database")
         val file = context.getDatabasePath("duofly.db").apply { parentFile!!.mkdirs() }
         return SQLiteDatabase.openOrCreateDatabase(file, null).apply {
             val entities = schema.getJSONArray("entities")
@@ -36,7 +36,7 @@ class MigrationTest {
             }
             val setup = schema.getJSONArray("setupQueries")
             for (i in 0 until setup.length()) execSQL(setup.getString(i))
-            version = 1
+            this.version = version
         }
     }
 
@@ -47,8 +47,8 @@ class MigrationTest {
     )
 
     @Test
-    fun `von 1 auf 2 bleibt alles erhalten, unvollständige Texte werden vorgemerkt`() = runBlocking {
-        createVersion1().use { old ->
+    fun `von 1 aufwärts bleibt alles erhalten, unvollständige Texte werden vorgemerkt`() = runBlocking {
+        create(1).use { old ->
             old.shot(1, "pueri in foro ludunt\nDie Jungen spielen auf dem Forum")
             old.shot(2, "ludunt")
             old.shot(3, "ita\nWohnst du in einem großen Haus?")
@@ -66,11 +66,36 @@ class MigrationTest {
         val second = shots.getValue(2)
         assertEquals("ludunt", second.text)
         assertEquals("Notiz", second.note)
-        assertEquals(7, second.memory?.rating)
+        assertEquals(7, second.quiz.rating)
         assertNull(shots.getValue(5).text)
-        assertEquals(3L, db.state().bookmark(Language.LATIN)?.shotId)
+        assertEquals(3L, db.state().bookmark(Language.LATIN)?.currentItem)
         assertEquals("zuerst, was noch gar keinen Text hat", listOf(5L, 2L, 3L), db.shots().nextUnread(10).map { it.id })
         assertEquals(3, db.shots().countUnread())
+        db.close()
+    }
+
+    @Test
+    fun `von 2 auf 3 bestimmen die Bewertungen, wo ein Bild landet`() = runBlocking {
+        create(2).use { old ->
+            for (id in 1..10) old.execSQL(
+                "INSERT INTO shots (id, path, status, language, position, takenAt, modifiedAt, sizeBytes, text, textIsEdited, searchText, " +
+                    "note, rating, stage, dueStep, ratedAt, readAgain) VALUES (?, ?, 'ACTIVE', 'la', ?, 1, 1, 1, 'a', 0, 'a', '', ?, 2, 9, ?, 0)",
+                arrayOf<Any?>(id, "/bild$id.jpg", id, id.takeIf { it != 7 }, id),
+            )
+            old.execSQL(
+                "INSERT INTO bookmarks (language, shotId, isReview, position, step, reviewsInARow, mode, updatedAt) " +
+                    "VALUES ('la', 7, 0, 7, 40, 0, 'ALL', 9)",
+            )
+            old.execSQL("INSERT INTO app_state (id, language, autoSort, extraFolders, lastScanAt, lastBackupAt) VALUES (0, 'la', 1, '/x', 5, 6)")
+        }
+        val db = DuoDatabase.open(context)
+        val quiz = db.shots().all().associate { it.id to it.quiz }
+        assertEquals(QuizState(10, 10, isReady = true), quiz[10])
+        assertEquals(QuizState(9, 9, tasksBlocked = 3), quiz[9])
+        assertEquals(QuizState(3, 3, onLearnRoll = true, tasksBlocked = 2), quiz[3])
+        assertEquals("das Bild am Lesezeichen", QuizState(ratedAt = 7, onLearnRoll = true), quiz[7])
+        assertEquals(7L, db.state().bookmark(Language.LATIN)?.currentItem)
+        assertEquals(AppState(language = Language.LATIN, extraFolders = listOf("/x"), lastScanAt = 5, lastBackupAt = 6), db.state().app())
         db.close()
     }
 }

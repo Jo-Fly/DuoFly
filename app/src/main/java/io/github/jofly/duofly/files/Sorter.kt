@@ -44,6 +44,9 @@ sealed interface SortProgress {
 
     /** Bilder, die schon in Sprachordnern lagen, bekommen ihren Text für Suche und Duplikate. */
     data class Reading(override val done: Int, override val total: Int, override val minutesLeft: Int? = null) : Counted
+
+    /** Bilder werden mit denen kurz davor verglichen, ob sie als Gruppe zusammengehören. */
+    data class Grouping(override val done: Int, override val total: Int, override val minutesLeft: Int? = null) : Counted
 }
 
 /** Hält Ordner und Datenbank auf demselben Stand und sortiert neue Duolingo-Screenshots ein. */
@@ -53,6 +56,7 @@ class Sorter(
     private val library: Library,
     private val reader: ShotReader,
     private val backup: Backup? = null,
+    private val grouper: Grouper? = null,
     private val clock: () -> Long = System::currentTimeMillis,
 ) {
     private val shots = db.shots()
@@ -78,6 +82,7 @@ class Sorter(
             library.purge()
             if (sortNew) sortNew(minAge, keepGoing)
             readMissingTexts(keepGoing)
+            if (sortNew) findGroups(keepGoing)
             library.exclusively { library.flushGallery() }
             db.withTransaction {
                 val state = db.state().app() ?: AppState()
@@ -95,7 +100,7 @@ class Sorter(
 
     /** Übernimmt, was außerhalb der App passiert ist: neue, verschobene, geänderte, gelöschte Dateien. */
     suspend fun sync() = library.exclusively {
-        val scan = folders.scan(library.extraFolders())
+        val scan = folders.scan(library.folderChoice())
         val known = shots.files()
         val knownPaths = known.mapTo(HashSet()) { it.path }
         val foundPaths = scan.images.associateBy { it.file.path }
@@ -117,6 +122,7 @@ class Sorter(
             for (file in gone) if (file.id !in movedIds) forget(file)
             for (file in known) foundPaths[file.path]?.let { refresh(file, it) }
             add(fresh)
+            library.mendGroups()
         }
     }
 
@@ -266,6 +272,23 @@ class Sorter(
                 _progress.value = SortProgress.Reading(done, total, minutesLeft(startedAt, done, total))
                 failures = if (readText(shot)) 0 else failures + 1
                 if (failures == GIVE_UP) return
+                done++
+            }
+        }
+    }
+
+    private suspend fun findGroups(keepGoing: () -> Boolean) {
+        if (grouper == null) return
+        val startedAt = clock()
+        var done = 0
+        while (keepGoing()) {
+            val batch = grouper.next(BATCH)
+            if (batch.isEmpty()) return
+            val total = done + grouper.left()
+            for (shot in batch) {
+                if (!keepGoing()) return
+                _progress.value = SortProgress.Grouping(done, total, minutesLeft(startedAt, done, total))
+                grouper.compare(shot)
                 done++
             }
         }

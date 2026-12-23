@@ -23,7 +23,7 @@ class QuestionSearchTest {
     )
 
     private fun row(id: Long, language: Language, text: String, note: String = "") = SearchRow(
-        ShotTile(id, "/Screenshots/Screenshot_20260101-12000$id.jpg", 0, 0, position = id, rating = null, note = note, text = text),
+        ShotTile(id, "/Screenshots/Screenshot_20260101-12000$id.jpg", 0, 0, position = id, rating = null, note = note, text = text, groupId = null, isReady = false, onLearnRoll = false),
         language,
         TextKey.of(text),
     )
@@ -74,7 +74,7 @@ class QuestionSearchTest {
     @Test
     fun `eigene Dateinamen und das Datum im Namen zählen, „Screenshot“ nicht`() {
         val named = SearchRow(
-            ShotTile(9, "/Latein/Vokativ 3.jpg", 0, 0, position = 9, rating = null, note = "", text = "Salve, amice!"),
+            ShotTile(9, "/Latein/Vokativ 3.jpg", 0, 0, position = 9, rating = null, note = "", text = "Salve, amice!", groupId = null, isReady = false, onLearnRoll = false),
             Language.LATIN, "salve amice",
         )
         val other = row(1, Language.LATIN, "Vale!")

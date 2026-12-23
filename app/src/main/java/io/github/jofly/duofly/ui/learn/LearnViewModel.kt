@@ -4,18 +4,14 @@ import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import io.github.jofly.duofly.AppContainer
 import io.github.jofly.duofly.data.Language
-import io.github.jofly.duofly.data.LanguageCount
-import io.github.jofly.duofly.data.LearnMode
+import io.github.jofly.duofly.data.QuizCounts
+import io.github.jofly.duofly.data.Shot
 import io.github.jofly.duofly.data.ShotStatus
 import io.github.jofly.duofly.files.SortProgress
-import io.github.jofly.duofly.learn.Advance
 import io.github.jofly.duofly.learn.LearnView
-import io.github.jofly.duofly.learn.Scheduler
 import kotlinx.coroutines.flow.Flow
-import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
-import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.emitAll
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.flow
@@ -29,28 +25,17 @@ sealed interface LearnState {
     /** Es ist noch kein Bild einsortiert, also steht auch noch keine Sprache fest. */
     data object NoLanguage : LearnState
 
-    /** @property end gesetzt, wenn man über das letzte Bild hinaus ist */
-    data class Ready(val view: LearnView, val end: Advance?) : LearnState
+    data class Ready(val view: LearnView) : LearnState
 }
 
 class LearnViewModel(private val app: AppContainer) : ViewModel() {
     private val learn = app.learn
     private val shots = app.db.shots()
 
-    private class End(val key: Long, val reason: Advance)
-
-    /** Gilt nur für das Bild, bei dem es passiert ist; geht es weiter, ist es von selbst hinfällig. */
-    private val end = MutableStateFlow<End?>(null)
-
     val state: StateFlow<LearnState> = flow {
         // Zuerst zurück ans Lesezeichen, dann erst etwas zeigen.
         learn.resume(fallback = null)
-        emitAll(
-            combine(learn.view, end) { view, end ->
-                if (view == null) LearnState.NoLanguage
-                else LearnState.Ready(view, end?.takeIf { it.key == view.current?.key }?.reason)
-            },
-        )
+        emitAll(learn.view.map { if (it == null) LearnState.NoLanguage else LearnState.Ready(it) })
     }.stateIn(viewModelScope, SharingStarted.Eagerly, LearnState.Loading)
 
     val progress: StateFlow<SortProgress> = app.sorter.progress
@@ -71,56 +56,48 @@ class LearnViewModel(private val app: AppContainer) : ViewModel() {
         viewModelScope.launch {
             // Das gezeigte Bild wurde gelöscht oder verschoben, oder eine leere Sprache füllt sich gerade.
             state.collect { state ->
-                if (state is LearnState.Ready && state.view.current == null && state.view.total > 0) learn.repair()
+                val view = (state as? LearnState.Ready)?.view ?: return@collect
+                if ((view.current == null || view.next == null) && view.counts.unAsked > 0) learn.repair()
             }
         }
     }
 
-    fun counts(): Flow<List<LanguageCount>> =
-        shots.observeLanguageCounts(Scheduler.HALF_KNOWN, System.currentTimeMillis())
+    fun counts(): Flow<List<QuizCounts>> = shots.observeQuizCounts()
+
+    fun learnRoll(language: Language): Flow<List<Shot>> = shots.observeLearnRoll(language)
 
     fun switchTo(language: Language) {
         viewModelScope.launch { learn.switchTo(language) }
     }
 
-    /** @return false, wenn es nicht weiterging */
+    /** @return false, wenn schon die Schlusskarte zu sehen ist */
     suspend fun next(): Boolean {
-        val key = (state.value as? LearnState.Ready)?.view?.current?.key ?: return false
-        val advance = learn.next()
-        if (advance != Advance.MOVED) end.value = End(key, advance)
+        val view = (state.value as? LearnState.Ready)?.view ?: return false
+        if (view.current == null) return false
+        learn.next()
         return true
     }
 
-    suspend fun previous(): Boolean {
-        if (end.value != null && (state.value as? LearnState.Ready)?.end != null) {
-            end.value = null
-            return true
-        }
-        return learn.previous()
-    }
+    suspend fun previous(): Boolean = learn.previous()
 
     fun rate(rating: Int, key: Long) {
-        viewModelScope.launch {
-            val rated = learn.rate(rating, key) ?: return@launch
-            if (rated.advance != Advance.MOVED) end.value = End(key, rated.advance)
+        viewModelScope.launch { learn.rate(rating, key) }
+    }
+
+    fun jumpTo(id: Long) {
+        viewModelScope.launch { learn.jumpTo(id) }
+    }
+
+    fun setLearnRollSize(size: Int) {
+        app.scope.launch { learn.setLearnRollSize(size) }
+    }
+
+    fun startAgain() {
+        app.scope.launch {
+            val before = learn.resetUnAskedQuestions() ?: return@launch
+            app.messages.show("Alles wieder im Fragentopf", "Rückgängig") { learn.putBack(before) }
         }
     }
-
-    /** „nach etwa 4 Bildern“ */
-    suspend fun preview(rating: Int): String? =
-        learn.preview(rating)?.let { (memory, step) -> Scheduler.describeReturn(memory, step, System.currentTimeMillis()) }
-
-    fun jumpToRank(rank: Int) {
-        viewModelScope.launch { learn.jumpToRank(rank) }
-    }
-
-    fun setMode(mode: LearnMode) {
-        viewModelScope.launch {
-            if (!learn.setMode(mode)) app.messages.show("Es gibt gerade keine schwachen Bilder")
-        }
-    }
-
-    suspend fun nextDueAt(language: Language): Long? = shots.nextDueAt(language)
 
     fun searchAgain() = app.refresh()
 }

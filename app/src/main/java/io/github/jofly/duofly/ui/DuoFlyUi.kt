@@ -57,6 +57,7 @@ import io.github.jofly.duofly.ui.duplicates.DuplicatesScreen
 import io.github.jofly.duofly.ui.duplicates.DuplicatesViewModel
 import io.github.jofly.duofly.ui.edit.EditScreen
 import io.github.jofly.duofly.ui.edit.EditViewModel
+import io.github.jofly.duofly.ui.help.HelpScreen
 import io.github.jofly.duofly.ui.inbox.InboxScreen
 import io.github.jofly.duofly.ui.inbox.InboxViewModel
 import io.github.jofly.duofly.ui.learn.LearnLinks
@@ -90,9 +91,10 @@ import kotlinx.serialization.Serializable
 @Serializable private data object TrashRoute
 @Serializable private data object SettingsRoute
 @Serializable private data object IgnoredRoute
+@Serializable private data object HelpRoute
 
 @Composable
-fun DuoFlyUi(app: AppContainer, learn: LearnViewModel) {
+fun DuoFlyUi(app: AppContainer, learn: LearnViewModel, wantsSettings: Boolean, onSettingsShown: () -> Unit) {
     val state by learn.state.collectAsStateWithLifecycle()
     val context = LocalContext.current
     var hasAccess by remember { mutableStateOf(StorageAccess.isGranted(context)) }
@@ -107,7 +109,7 @@ fun DuoFlyUi(app: AppContainer, learn: LearnViewModel) {
     DuoFlyTheme((state as? LearnState.Ready)?.view?.language) {
         Box(Modifier.fillMaxSize().background(MaterialTheme.colorScheme.surface)) {
             if (hasAccess) {
-                Pages(app, learn)
+                Pages(app, learn, wantsSettings, onSettingsShown)
                 NotificationRequest(app)
             } else {
                 AccessScreen(
@@ -123,12 +125,13 @@ fun DuoFlyUi(app: AppContainer, learn: LearnViewModel) {
                     .background(MaterialTheme.colorScheme.surface.copy(alpha = 0.88f)),
             )
             MessageHost(app, Modifier.align(Alignment.BottomCenter))
+            QuestionHost(app)
         }
     }
 }
 
 @Composable
-private fun Pages(app: AppContainer, learn: LearnViewModel) {
+private fun Pages(app: AppContainer, learn: LearnViewModel, wantsSettings: Boolean, onSettingsShown: () -> Unit) {
     val nav = rememberNavController()
     val context = LocalContext.current.applicationContext
     val actions = remember { ShotActions(app) }
@@ -154,6 +157,7 @@ private fun Pages(app: AppContainer, learn: LearnViewModel) {
                     duplicates = { page.go(DuplicatesRoute) },
                     trash = { page.go(TrashRoute) },
                     settings = { page.go(SettingsRoute) },
+                    help = { page.go(HelpRoute) },
                 )
             }
             LearnScreen(learn, actions, links)
@@ -178,6 +182,7 @@ private fun Pages(app: AppContainer, learn: LearnViewModel) {
                 model { ShotViewModel(app, id) }, actions, page::back,
                 onEdit = { page.go(EditRoute(it)) },
                 onLearn = { nav.popBackStack<LearnRoute>(inclusive = false) },
+                onOpen = { page.go(ShotRoute(it)) },
             )
         }
         composable<EditRoute> { entry ->
@@ -193,9 +198,20 @@ private fun Pages(app: AppContainer, learn: LearnViewModel) {
         composable<TrashRoute> { entry -> TrashScreen(model { PileViewModel(app, ShotStatus.TRASHED) }, actions, nav.on(entry)::back) }
         composable<SettingsRoute> { entry ->
             val page = nav.on(entry)
-            SettingsScreen(model { SettingsViewModel(app) }, page::back) { page.go(IgnoredRoute) }
+            SettingsScreen(
+                model { SettingsViewModel(app) }, page::back,
+                onIgnored = { page.go(IgnoredRoute) },
+                onHelp = { page.go(HelpRoute) },
+            )
         }
         composable<IgnoredRoute> { entry -> IgnoredScreen(model { PileViewModel(app, ShotStatus.IGNORED) }, actions, nav.on(entry)::back) }
+        composable<HelpRoute> { entry -> HelpScreen(nav.on(entry)::back) }
+    }
+
+    LaunchedEffect(wantsSettings) {
+        if (!wantsSettings) return@LaunchedEffect
+        nav.navigate(SettingsRoute) { launchSingleTop = true }
+        onSettingsShown()
     }
 }
 
@@ -207,7 +223,8 @@ private class PageLinks(private val nav: NavHostController, private val entry: N
     private val isFront get() = nav.currentBackStackEntry?.id == entry.id
 
     fun go(route: Any) {
-        if (isFront) nav.navigate(route) { launchSingleTop = true }
+        // Von einem Bild zum nächsten seiner Gruppe ist es dieselbe Seite, aber ein neuer Schritt.
+        if (isFront) nav.navigate(route) { launchSingleTop = route !is ShotRoute }
     }
 
     fun back() {
@@ -237,6 +254,14 @@ private fun NotificationRequest(app: AppContainer) {
 }
 
 private const val ASKED = "benachrichtigung"
+
+@Composable
+private fun QuestionHost(app: AppContainer) {
+    val question by app.questions.open.collectAsStateWithLifecycle()
+    question?.let {
+        ConfirmDialog(it.title, it.text, it.confirm, onConfirm = it.onConfirm, onDismiss = app.questions::close, other = it.other)
+    }
+}
 
 @Composable
 private fun MessageHost(app: AppContainer, modifier: Modifier) {

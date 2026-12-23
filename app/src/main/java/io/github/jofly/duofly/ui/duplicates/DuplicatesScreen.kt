@@ -49,10 +49,9 @@ import coil3.compose.AsyncImage
 import io.github.jofly.duofly.AppContainer
 import io.github.jofly.duofly.data.KeptApart
 import io.github.jofly.duofly.data.Language
-import io.github.jofly.duofly.data.LanguageCount
+import io.github.jofly.duofly.data.QuizCounts
 import io.github.jofly.duofly.data.Shot
 import io.github.jofly.duofly.files.DuplicateFinder
-import io.github.jofly.duofly.learn.Scheduler
 import io.github.jofly.duofly.ui.ConfirmDialog
 import io.github.jofly.duofly.ui.EmptyPage
 import io.github.jofly.duofly.ui.IconAction
@@ -108,8 +107,8 @@ class DuplicatesViewModel(private val app: AppContainer) : ViewModel() {
         }
         .flowOn(Dispatchers.Default).stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), null)
 
-    fun counts(): Flow<List<LanguageCount>> =
-        shots.observeLanguageCounts(Scheduler.HALF_KNOWN, System.currentTimeMillis())
+    fun counts(): Flow<List<QuizCounts>> =
+        shots.observeQuizCounts()
 
     fun switchTo(language: Language) {
         viewModelScope.launch { app.learn.switchTo(language) }
@@ -129,7 +128,6 @@ class DuplicatesViewModel(private val app: AppContainer) : ViewModel() {
 @Composable
 fun DuplicatesScreen(model: DuplicatesViewModel, actions: ShotActions, onBack: () -> Unit, onOpen: (Long) -> Unit) {
     val state by model.state.collectAsStateWithLifecycle()
-    var isCleaning by remember { mutableStateOf(false) }
     Surface(Modifier.fillMaxSize(), color = MaterialTheme.colorScheme.surface) {
         Column(Modifier.windowInsetsPadding(WindowInsets.safeDrawing.only(WindowInsetsSides.Top + WindowInsetsSides.Horizontal))) {
             Row(Modifier.fillMaxWidth().padding(horizontal = 4.dp, vertical = 8.dp), verticalAlignment = Alignment.CenterVertically) {
@@ -149,7 +147,7 @@ fun DuplicatesScreen(model: DuplicatesViewModel, actions: ShotActions, onBack: (
                     contentPadding = PaddingValues(start = 16.dp, end = 16.dp, bottom = 120.dp),
                     verticalArrangement = Arrangement.spacedBy(12.dp),
                 ) {
-                    item(key = "Kopf") { Summary(now) { isCleaning = true } }
+                    item(key = "Kopf") { Summary(now) { actions.keepFirstOfEach(now.exact.map { group -> group.shots.map { it.id } }) } }
                     items(now.groups, key = { it.shots.first().id }) { group ->
                         Group(group, model, actions, onOpen, Modifier.animateItem())
                     }
@@ -157,15 +155,6 @@ fun DuplicatesScreen(model: DuplicatesViewModel, actions: ShotActions, onBack: (
             }
         }
     }
-    val now = state
-    if (isCleaning && now != null) ConfirmDialog(
-        title = "${images(now.spare)} aussortieren?",
-        text = "Von jedem genau gleichen Satz bleibt das vorderste Bild, mit der letzten Bewertung und allen Notizen. " +
-            "Die anderen liegen noch 30 Tage im Papierkorb.",
-        confirm = "Aufräumen",
-        onConfirm = { actions.keepFirstOfEach(now.exact.map { group -> group.shots.map { it.id } }) },
-        onDismiss = { isCleaning = false },
-    )
 }
 
 @Composable
@@ -235,14 +224,14 @@ private fun Candidate(shot: Shot, modifier: Modifier, onOpen: () -> Unit, onKeep
                     .background(MaterialTheme.colorScheme.surfaceContainerHighest).clickable(onClick = onOpen),
                 contentScale = ContentScale.Crop,
             )
-            shot.memory?.let { memory ->
+            shot.quiz.rating?.let { rating ->
                 val ratings = MaterialTheme.ratingColors
                 Surface(
                     Modifier.align(Alignment.BottomStart).padding(8.dp).size(28.dp),
-                    shape = CircleShape, color = ratings.vivid(memory.rating), contentColor = ratings.onVivid,
+                    shape = CircleShape, color = ratings.vivid(rating), contentColor = ratings.onVivid,
                 ) {
                     Box(contentAlignment = Alignment.Center) {
-                        Text("${memory.rating}", style = MaterialTheme.typography.labelMediumEmphasized)
+                        Text("${rating}", style = MaterialTheme.typography.labelMediumEmphasized)
                     }
                 }
             }

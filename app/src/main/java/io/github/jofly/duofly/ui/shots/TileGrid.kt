@@ -180,6 +180,7 @@ private fun TileCard(
             .semantics(mergeDescendants = true) {
                 contentDescription = listOfNotNull(
                     tile.rank?.let { "Bild ${it.grouped()}" }, caption, shot.rating?.let { "bewertet mit $it" },
+                    if (shot.groupId != null) "gehört zum Bild davor" else null,
                     if (isMarked) "hier lernst du gerade" else null,
                 ).joinToString(", ")
                 selected = isSelected
@@ -202,6 +203,12 @@ private fun TileCard(
             if (shot.note.isNotEmpty()) {
                 Mark(colors.tertiaryContainer, colors.onTertiaryContainer, CircleShape, Modifier.align(Alignment.BottomEnd)) {
                     Icon(Icons.Note, contentDescription = null, Modifier.size(16.dp))
+                }
+            }
+            if (shot.groupId != null) {
+                // Gehört als weiteres Bild zu der Kachel davor.
+                Mark(colors.tertiary, colors.onTertiary, CircleShape, Modifier.align(if (isSelected) Alignment.TopStart else Alignment.TopEnd)) {
+                    Icon(Icons.Group, contentDescription = null, Modifier.size(16.dp))
                 }
             }
             if (isMarked) {

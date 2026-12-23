@@ -1,15 +1,9 @@
 package io.github.jofly.duofly.data
 
+import androidx.room.ColumnInfo
 import androidx.room.Entity
 import androidx.room.PrimaryKey
-
-enum class LearnMode {
-    /** Alle Bilder der Reihe nach, dazwischen Wiederholungen. */
-    ALL,
-
-    /** Nur Bilder, die zuletzt schlecht gewusst wurden. */
-    WEAK,
-}
+import io.github.jofly.duofly.learn.JQEngine
 
 /**
  * Das dauerhafte Lesezeichen einer Sprache. Es wird bei jedem Bildwechsel sofort gespeichert, damit
@@ -18,15 +12,14 @@ enum class LearnMode {
 @Entity(tableName = "bookmarks")
 data class Bookmark(
     @PrimaryKey val language: Language,
-    /** Das gerade gezeigte Bild; bei einer Wiederholung liegt es nicht an [position]. */
-    val shotId: Long? = null,
-    val isReview: Boolean = false,
-    /** Platz in der Lernreihe, an dem es nach Wiederholungen weitergeht. */
-    val position: Long = 0,
-    /** Wie viele Bilder in dieser Sprache schon gezeigt wurden; Taktgeber für Wiederholungen. */
-    val step: Long = 0,
-    val reviewsInARow: Int = 0,
-    val mode: LearnMode = LearnMode.ALL,
+    /** Der gerade gezeigte Eintrag, bei einer Gruppe ihr erstes Bild. */
+    val currentItem: Long? = null,
+    /** Welches Bild der Gruppe zu sehen ist, ab 0. */
+    @ColumnInfo(defaultValue = "0") val picture: Int = 0,
+    /** Schon gezogen, damit das nächste Bild beim Wischen sofort da ist. */
+    val nextItem: Long? = null,
+    /** Zuletzt gezeigte Einträge, die nicht gleich noch einmal kommen sollen. */
+    @ColumnInfo(defaultValue = "") val noAsk: List<Long> = emptyList(),
     val updatedAt: Long = 0,
 )
 
@@ -39,6 +32,9 @@ data class AppState(
     val autoSort: Boolean = true,
     /** Weitere Ordner neben den üblichen Screenshot-Ordnern. */
     val extraFolders: List<String> = emptyList(),
+    /** Übliche Screenshot-Ordner, aus denen nichts Neues eingelesen werden soll. */
+    @ColumnInfo(defaultValue = "") val skippedFolders: List<String> = emptyList(),
+    @ColumnInfo(defaultValue = "6") val learnRollSize: Int = JQEngine.LEARN_ROLL_SIZE,
     val lastScanAt: Long = 0,
     val lastBackupAt: Long = 0,
 )

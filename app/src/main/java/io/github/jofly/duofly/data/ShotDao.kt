@@ -5,11 +5,21 @@ import androidx.room.Delete
 import androidx.room.Insert
 import androidx.room.OnConflictStrategy
 import androidx.room.Query
+import androidx.room.Transaction
 import androidx.room.Update
-import io.github.jofly.duofly.learn.Memory
+import io.github.jofly.duofly.learn.QuizItem
 import kotlinx.coroutines.flow.Flow
 
 private const val TO_READ = "status = 'ACTIVE' AND (text IS NULL OR (readAgain = 1 AND textIsEdited = 0))"
+
+/** Ein Eintrag im Fragentopf: ein einzelnes Bild oder das erste einer Gruppe. */
+private const val IS_ENTRY = "status = 'ACTIVE' AND groupId IS NULL"
+
+private const val COUNTS = "language, COUNT(*) AS total, SUM(isReady = 0) AS unAsked, SUM(isReady = 0 AND onLearnRoll = 1) AS learnRoll, " +
+    "SUM(isReady = 0 AND onLearnRoll = 0 AND rating IS NULL) AS fresh"
+
+private const val TO_COMPARE = "s.groupChecked = 0 AND s.groupId IS NULL AND s.status IN ('ACTIVE', 'UNSURE', 'IGNORED') " +
+    "AND EXISTS (SELECT 1 FROM shots p WHERE p.status = 'ACTIVE' AND p.id != s.id AND p.takenAt BETWEEN s.takenAt - :window AND s.takenAt)"
 
 /**
  * Bis Version 1.0 fehlte im Text manchmal ein Teil der Frage. Zu erkennen ist das daran, dass es nur eine
@@ -54,96 +64,105 @@ interface ShotDao {
     @Query("SELECT EXISTS(SELECT 1 FROM shots WHERE language = :language AND status = 'ACTIVE' AND position = :position)")
     suspend fun isPositionTaken(language: Language, position: Long): Boolean
 
-    // --- Lernreihe ---
+    // --- Fragentopf und Lernrolle ---
+
+    /** Alle Einträge einer Sprache; von einer Gruppe nur das erste Bild. */
+    @Query("SELECT id, rating, isReady, onLearnRoll, tasksBlocked FROM shots WHERE language = :language AND $IS_ENTRY ORDER BY position")
+    suspend fun quizItemVector(language: Language): List<QuizItem>
 
     @Query(
-        "SELECT * FROM shots WHERE language = :language AND status = 'ACTIVE' AND position > :position " +
-            "ORDER BY position LIMIT 1",
+        "UPDATE shots SET rating = :rating, isReady = :isReady, onLearnRoll = :onLearnRoll, tasksBlocked = :tasksBlocked " +
+            "WHERE id = :id",
     )
-    suspend fun after(language: Language, position: Long): Shot?
+    suspend fun setQuizItem(id: Long, rating: Int?, isReady: Boolean, onLearnRoll: Boolean, tasksBlocked: Int)
 
-    @Query(
-        "SELECT * FROM shots WHERE language = :language AND status = 'ACTIVE' AND position < :position " +
-            "ORDER BY position DESC LIMIT 1",
-    )
-    suspend fun before(language: Language, position: Long): Shot?
+    @Transaction
+    suspend fun setQuizItems(items: List<QuizItem>) =
+        items.forEach { setQuizItem(it.id, it.rating, it.isReady, it.onLearnRoll, it.tasksBlocked) }
 
-    @Query(
-        "SELECT * FROM shots WHERE language = :language AND status = 'ACTIVE' " +
-            "ORDER BY position LIMIT 1 OFFSET :index",
-    )
-    suspend fun atIndex(language: Language, index: Int): Shot?
+    @Query("UPDATE shots SET ratedAt = :ratedAt WHERE id = :id")
+    suspend fun setRatedAt(id: Long, ratedAt: Long)
 
-    /** Das wievielte Bild der Reihe liegt an [position]? */
-    @Query(
-        "SELECT COUNT(*) FROM shots WHERE language = :language AND status = 'ACTIVE' AND position <= :position",
-    )
-    fun observeRank(language: Language, position: Long): Flow<Int>
-
-    @Query("SELECT COUNT(*) FROM shots WHERE language = :language AND status = 'ACTIVE'")
-    fun observeTotal(language: Language): Flow<Int>
-
-    @Query("SELECT COUNT(*) FROM shots WHERE language = :language AND status = 'ACTIVE' AND rating <= :maxRating")
-    fun observeWeakTotal(language: Language, maxRating: Int): Flow<Int>
-
-    /** Fällige Wiederholungen, die wackligsten zuerst. */
-    @Query(
-        "SELECT * FROM shots WHERE language = :language AND status = 'ACTIVE' AND id NOT IN (:exclude) " +
-            "AND (dueStep <= :step OR dueAt <= :now) ORDER BY stage, ratedAt LIMIT :limit",
-    )
-    suspend fun due(language: Language, exclude: List<Long>, step: Long, now: Long, limit: Int): List<Shot>
-
-    /** Zuletzt schlecht gewusste Bilder; zuerst die, deren Rückkehr am ehesten ansteht. */
-    @Query(
-        "SELECT * FROM shots WHERE language = :language AND status = 'ACTIVE' AND id NOT IN (:exclude) " +
-            "AND rating <= :maxRating ORDER BY COALESCE(dueStep, 9223372036854775807), dueAt, ratedAt LIMIT :limit",
-    )
-    suspend fun weak(language: Language, exclude: List<Long>, maxRating: Int, limit: Int): List<Shot>
-
-    @Query("SELECT MIN(dueAt) FROM shots WHERE language = :language AND status = 'ACTIVE'")
-    suspend fun nextDueAt(language: Language): Long?
+    @Query("UPDATE shots SET rating = NULL, ratedAt = NULL, isReady = 0, tasksBlocked = 0 WHERE id = :id")
+    suspend fun clearRating(id: Long)
 
     @Query("UPDATE shots SET seenAt = :now WHERE id = :id")
     suspend fun markSeen(id: Long, now: Long)
 
+    @Query("SELECT * FROM shots WHERE language = :language AND $IS_ENTRY AND onLearnRoll = 1 AND isReady = 0 ORDER BY position")
+    fun observeLearnRoll(language: Language): Flow<List<Shot>>
+
+    @Query("SELECT $COUNTS FROM shots WHERE $IS_ENTRY AND language IS NOT NULL GROUP BY language")
+    fun observeQuizCounts(): Flow<List<QuizCounts>>
+
+    // --- Gruppen ---
+
+    /** Alle Bilder einer Gruppe, das erste zuerst; bei einem einzelnen Bild nur dieses. */
     @Query(
-        "UPDATE shots SET rating = NULL, stage = NULL, dueStep = NULL, dueAt = NULL, ratedAt = NULL " +
-            "WHERE id IN (:ids)",
+        "SELECT * FROM shots WHERE (id = :first OR groupId = :first) AND status = 'ACTIVE' " +
+            "ORDER BY groupId IS NOT NULL, takenAt, id",
     )
-    suspend fun clearRatings(ids: List<Long>)
+    suspend fun pictures(first: Long): List<Shot>
 
     @Query(
-        "UPDATE shots SET rating = :rating, stage = :stage, dueStep = :dueStep, dueAt = :dueAt, ratedAt = :ratedAt " +
-            "WHERE id = :id",
+        "SELECT * FROM shots WHERE status = 'ACTIVE' AND (id = :id OR groupId = :id OR id = (SELECT groupId FROM shots WHERE id = :id) " +
+            "OR groupId = (SELECT groupId FROM shots WHERE id = :id)) ORDER BY groupId IS NOT NULL, takenAt, id",
     )
-    suspend fun setMemory(id: Long, rating: Int, stage: Int, dueStep: Long?, dueAt: Long?, ratedAt: Long)
+    fun observeGroupOf(id: Long): Flow<List<Shot>>
 
-    suspend fun restoreMemory(id: Long, memory: Memory) =
-        setMemory(id, memory.rating, memory.stage, memory.dueStep, memory.dueAt, memory.ratedAt)
-
-    /** Zahlen für die Sprachauswahl. Die fälligen Bilder hängen vom Zähler im Lesezeichen ab. */
+    /** Diese Bilder und alle, die mit ihnen in einer Gruppe sind. */
     @Query(
-        "SELECT s.language AS language, COUNT(*) AS total, " +
-            "SUM(CASE WHEN s.rating IS NOT NULL THEN 1 ELSE 0 END) AS rated, " +
-            "SUM(CASE WHEN s.rating <= :maxRating THEN 1 ELSE 0 END) AS weak, " +
-            "SUM(CASE WHEN s.dueStep <= COALESCE(b.step, 0) OR s.dueAt <= :now THEN 1 ELSE 0 END) AS due " +
-            "FROM shots s LEFT JOIN bookmarks b ON b.language = s.language " +
-            "WHERE s.status = 'ACTIVE' AND s.language IS NOT NULL GROUP BY s.language",
+        "SELECT * FROM shots WHERE id IN (:ids) OR groupId IN (:ids) OR id IN (SELECT groupId FROM shots WHERE id IN (:ids)) " +
+            "OR groupId IN (SELECT groupId FROM shots WHERE id IN (:ids))",
     )
-    fun observeLanguageCounts(maxRating: Int, now: Long): Flow<List<LanguageCount>>
+    suspend fun withGroups(ids: List<Long>): List<Shot>
+
+    @Query("UPDATE shots SET groupId = :first WHERE groupId = :old")
+    suspend fun moveGroup(old: Long, first: Long)
+
+    /** Weitere Bilder, deren erstes Bild gelöscht oder in eine andere Sprache verschoben wurde. */
+    @Query(
+        "SELECT s.* FROM shots s LEFT JOIN shots f ON f.id = s.groupId WHERE s.groupId IS NOT NULL AND s.status = 'ACTIVE' " +
+            "AND (f.id IS NULL OR f.status != 'ACTIVE' OR f.language != s.language OR f.groupId IS NOT NULL) " +
+            "ORDER BY s.takenAt, s.id",
+    )
+    suspend fun orphans(): List<Shot>
+
+    /** Bilder, die noch nicht mit denen kurz davor verglichen wurden. */
+    @Query("SELECT * FROM shots s WHERE $TO_COMPARE ORDER BY takenAt, id LIMIT :limit")
+    suspend fun nextToCompare(window: Long, limit: Int): List<Shot>
+
+    @Query("SELECT COUNT(*) FROM shots s WHERE $TO_COMPARE")
+    suspend fun countToCompare(window: Long): Int
+
+    /** Zugeordnete Bilder aus den Minuten davor, das nächste zuerst. */
+    @Query(
+        "SELECT * FROM shots WHERE status = 'ACTIVE' AND id != :id AND takenAt BETWEEN :from AND :to " +
+            "ORDER BY takenAt DESC, id DESC LIMIT 12",
+    )
+    suspend fun shortlyBefore(id: Long, from: Long, to: Long): List<Shot>
+
+    @Query("UPDATE shots SET groupId = :first WHERE id = :id AND id != :first")
+    suspend fun setGroup(id: Long, first: Long)
+
+    @Query("UPDATE shots SET groupChecked = 1 WHERE id = :id")
+    suspend fun setGroupChecked(id: Long)
 
     // --- Übersicht ---
 
-    /** Alle Bilder einer Sprache samt Suchtext in Lernreihenfolge. */
+    /** Alle Bilder einer Sprache samt Suchtext; Gruppen stehen beieinander und teilen sich den Lernstand. */
     @Query(
-        "SELECT id, path, modifiedAt, sizeBytes, position, rating, note, text, language, searchText FROM shots " +
-            "WHERE language = :language AND status = 'ACTIVE' ORDER BY position",
+        "SELECT s.id, s.path, s.modifiedAt, s.sizeBytes, s.position, COALESCE(f.rating, s.rating) AS rating, s.note, s.text, " +
+            "s.groupId, COALESCE(f.isReady, s.isReady) AS isReady, COALESCE(f.onLearnRoll, s.onLearnRoll) AS onLearnRoll, " +
+            "s.language, s.searchText FROM shots s LEFT JOIN shots f ON f.id = s.groupId " +
+            "WHERE s.language = :language AND s.status = 'ACTIVE' " +
+            "ORDER BY COALESCE(f.position, s.position), s.groupId IS NOT NULL, s.takenAt, s.id",
     )
     fun observeSearchRows(language: Language): Flow<List<SearchRow>>
 
     /** Papierkorb und Aussortiertes, das Neueste zuerst. */
     @Query(
-        "SELECT id, path, modifiedAt, sizeBytes, position, rating, note, text FROM shots " +
+        "SELECT id, path, modifiedAt, sizeBytes, position, rating, note, text, NULL AS groupId, isReady, onLearnRoll FROM shots " +
             "WHERE status = :status ORDER BY COALESCE(trashedAt, takenAt) DESC, id DESC",
     )
     fun observeTiles(status: ShotStatus): Flow<List<ShotTile>>
@@ -203,7 +222,7 @@ interface ShotDao {
     // --- Duplikate ---
 
     @Query(
-        "SELECT id, searchText FROM shots WHERE language = :language AND status = 'ACTIVE' AND searchText != '' " +
+        "SELECT id, searchText FROM shots WHERE language = :language AND $IS_ENTRY AND searchText != '' " +
             "ORDER BY position",
     )
     fun observeTexts(language: Language): Flow<List<TextEntry>>

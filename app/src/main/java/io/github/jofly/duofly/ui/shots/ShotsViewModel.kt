@@ -8,9 +8,9 @@ import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import io.github.jofly.duofly.AppContainer
 import io.github.jofly.duofly.data.Language
-import io.github.jofly.duofly.data.LanguageCount
+import io.github.jofly.duofly.data.QuizCounts
 import io.github.jofly.duofly.data.ShotTile
-import io.github.jofly.duofly.learn.Scheduler
+import io.github.jofly.duofly.learn.JQEngine
 import io.github.jofly.duofly.search.QuestionSearch
 import io.github.jofly.duofly.search.SearchQuery
 import kotlinx.coroutines.Dispatchers
@@ -31,8 +31,11 @@ import kotlinx.coroutines.launch
 enum class ShotFilter(val label: String, val matches: (ShotTile) -> Boolean) {
     ALL("Alle", { true }),
     UNRATED("Nicht bewertet", { it.rating == null }),
-    WEAK("Schwach", { it.rating != null && it.rating <= Scheduler.HALF_KNOWN }),
-    GOOD("Gut", { it.rating != null && it.rating > Scheduler.HALF_KNOWN }),
+    LEARN_ROLL("Lernrolle", { it.onLearnRoll && !it.isReady }),
+    WEAK("1 bis 5", { it.rating != null && it.rating <= JQEngine.STAYS_ON_ROLL }),
+    GOOD("6 bis 9", { it.rating != null && it.rating > JQEngine.STAYS_ON_ROLL && !it.isReady }),
+    READY("Fertig", { it.isReady }),
+    GROUPED("Nachgeschlagen", { it.groupId != null }),
     NOTED("Mit Notiz", { it.note.isNotEmpty() }),
 }
 
@@ -72,8 +75,8 @@ class ShotsViewModel(private val app: AppContainer) : ViewModel() {
         )
     }.flowOn(Dispatchers.Default).stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), null)
 
-    fun counts(): Flow<List<LanguageCount>> =
-        shots.observeLanguageCounts(Scheduler.HALF_KNOWN, System.currentTimeMillis())
+    fun counts(): Flow<List<QuizCounts>> =
+        shots.observeQuizCounts()
 
     fun switchTo(language: Language) {
         viewModelScope.launch { app.learn.switchTo(language) }

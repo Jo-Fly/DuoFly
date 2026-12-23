@@ -52,31 +52,20 @@ class PileViewModel(app: AppContainer, status: ShotStatus) : ViewModel() {
 fun TrashScreen(model: PileViewModel, actions: ShotActions, onBack: () -> Unit) {
     val tiles by model.tiles.collectAsStateWithLifecycle()
     val selection = rememberSelection()
-    var toDelete by remember { mutableStateOf<List<Long>?>(null) }
     val all = tiles ?: return
     Pile(
         "Papierkorb", "Wird nach 30 Tagen von selbst geleert", all, selection, onBack,
         bar = {
-            if (all.isNotEmpty()) TextButton({ toDelete = all.map { it.shot.id } }, shapes = ButtonDefaults.shapes()) { Text("Leeren") }
+            if (all.isNotEmpty()) TextButton({ actions.deleteForever(all.map { it.shot.id }, selection::clear) }, shapes = ButtonDefaults.shapes()) { Text("Leeren") }
         },
         toolbar = listOf(
             SelectionAction(Icons.Restore, "Zurückholen") { actions.restore(selection.take(all)) },
-            SelectionAction(Icons.Trash, "Endgültig löschen") { toDelete = all.map { it.shot.id }.filter { it in selection } },
+            SelectionAction(Icons.Trash, "Endgültig löschen") {
+                actions.deleteForever(all.map { it.shot.id }.filter { it in selection }, selection::clear)
+            },
         ),
     ) { EmptyPage("Der Papierkorb ist leer", "Gelöschte Bilder kannst du hier 30 Tage lang zurückholen.", Modifier.fillMaxSize()) }
 
-    toDelete?.let { ids ->
-        ConfirmDialog(
-            title = "${images(ids.size)} endgültig löschen?",
-            text = "Das lässt sich nicht rückgängig machen.",
-            confirm = "Löschen",
-            onConfirm = {
-                selection.clear()
-                actions.deleteForever(ids)
-            },
-            onDismiss = { toDelete = null },
-        )
-    }
 }
 
 @Composable
@@ -89,7 +78,7 @@ fun IgnoredScreen(model: PileViewModel, actions: ShotActions, onBack: () -> Unit
         "Nicht einsortiert", "Sieht nicht nach Duolingo aus. Fehlt eins? Antippen.", all, selection, onBack,
         toolbar = listOf(
             SelectionAction(Icons.Languages, "Einsortieren") { isMoving = true },
-            SelectionAction(Icons.Trash, "Papierkorb") { actions.trash(selection.take(all)) },
+            SelectionAction(Icons.Trash, "Löschen …") { actions.trash(all.map { it.shot.id }.filter { it in selection }, selection::clear) },
         ),
     ) {
         EmptyPage(

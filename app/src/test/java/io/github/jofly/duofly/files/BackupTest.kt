@@ -12,6 +12,7 @@ import io.github.jofly.duofly.data.ShotStatus
 import io.github.jofly.duofly.learn.LearnRepository
 import io.github.jofly.duofly.recognize.Reading
 import java.io.File
+import kotlin.random.Random
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.runBlocking
 import org.junit.After
@@ -44,9 +45,9 @@ class BackupTest {
         val sorter = Sorter(
             db, folders, library,
             { image, _, _, language -> Reading(Reading.Origin.DUOLINGO, language, null, image.readText()) },
-            backup, { now },
+            backup, clock = { now },
         )
-        val learn = LearnRepository(db, clock = { now })
+        val learn = LearnRepository(db, rand = Random(5), clock = { now })
 
         init {
             installations += this
@@ -69,7 +70,8 @@ class BackupTest {
     private suspend fun Installation.learnTo(image: Int) {
         sorter.run()
         learn.switchTo(Language.LATIN)
-        while (learn.view.first()!!.shot!!.fileName != "bild$image.jpg") learn.rate(if (image % 2 == 0) 3 else 9)
+        repeat(3) { learn.rate(if (it % 2 == 0) 3 else 9) }
+        learn.jumpTo(db.shots().all().single { it.fileName == "bild$image.jpg" }.id)
     }
 
     @Test
@@ -91,10 +93,10 @@ class BackupTest {
         val old = before.learn.view.first()!!
         val new = after.learn.view.first()!!
         assertEquals(old.shot!!.fileName, new.shot!!.fileName)
-        assertEquals(old.rank, new.rank)
-        assertEquals(old.step, new.step)
+        assertEquals(old.next?.shot?.fileName, new.next?.shot?.fileName)
+        assertEquals(old.counts, new.counts)
         val shots = after.db.shots().all().associateBy { it.fileName }
-        for (shot in before.db.shots().all()) assertEquals(shot.fileName, shot.memory, shots[shot.fileName]?.memory)
+        for (shot in before.db.shots().all()) assertEquals(shot.fileName, shot.quiz, shots[shot.fileName]?.quiz)
         assertEquals("Ablativ!", shots["bild3.jpg"]?.note)
         assertEquals("von Hand verbessert", shots["bild4.jpg"]?.text)
         assertEquals(1, after.db.shots().keptApart().size)
@@ -205,7 +207,48 @@ class BackupTest {
         val app = Installation()
         assertTrue(app.sorter.run())
         assertEquals(3, app.db.shots().all().size)
-        assertNull(app.db.shots().all().first().memory)
+        assertNull(app.db.shots().all().first().quiz.rating)
         assertFalse(app.db.state().app()!!.lastBackupAt > 0)
+    }
+
+    @Test
+    fun `Gruppen, Rollengröße und abgewählte Ordner kommen aus der Sicherung zurück`() = runBlocking {
+        lesson(4)
+        Installation().apply {
+            sorter.run()
+            val ids = db.shots().all().associate { it.fileName to it.id }
+            library.group(listOf(ids.getValue("bild2.jpg"), ids.getValue("bild3.jpg")))
+            learn.switchTo(Language.LATIN)
+            learn.setLearnRollSize(9)
+            library.changeSettings { it.copy(skippedFolders = listOf("/x/DCIM/Screenshots")) }
+            assertTrue(backup.save())
+        }
+        val after = Installation().apply { sorter.run() }
+        val shots = after.db.shots().all().associateBy { it.fileName }
+        assertEquals(shots.getValue("bild2.jpg").id, shots.getValue("bild3.jpg").groupId)
+        assertNull(shots.getValue("bild1.jpg").groupId)
+        val state = after.db.state().app()!!
+        assertEquals(9, state.learnRollSize)
+        assertEquals(listOf("/x/DCIM/Screenshots"), state.skippedFolders)
+    }
+
+    @Test
+    fun `Bewertungen aus einer Sicherung von Version 1 1 bestimmen Fragentopf und Sperren`() = runBlocking {
+        lesson(3)
+        file.parentFile!!.mkdirs()
+        fun saved(i: Int, rating: Int) = """{"name":"bild$i.jpg","size":${File(screenshots, "Latein/bild$i.jpg").length()},"status":"ACTIVE",""" +
+            """"language":"la","position":$i,"memory":{"rating":$rating,"stage":1,"dueStep":4,"dueAt":null,"ratedAt":7}}"""
+        file.writeText(
+            """{"savedAt":99,"language":"la","bookmarks":[{"language":"la","shot":1,"isReview":false,"position":2,"step":8,"mode":"ALL"}],""" +
+                """"shots":[${saved(1, 10)},${saved(2, 4)},${saved(3, 9)}]}""",
+        )
+        val app = Installation()
+        app.sorter.run()
+        app.learn.resume(null)
+        val quiz = app.db.shots().all().associate { it.fileName to it.quiz }
+        assertTrue(quiz.getValue("bild1.jpg").isReady)
+        assertEquals(7L, quiz.getValue("bild1.jpg").ratedAt)
+        assertEquals(9, quiz.getValue("bild3.jpg").rating)
+        assertEquals("bild2.jpg", app.learn.view.first()!!.shot!!.fileName)
     }
 }

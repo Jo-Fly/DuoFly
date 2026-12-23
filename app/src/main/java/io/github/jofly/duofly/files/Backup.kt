@@ -6,10 +6,10 @@ import io.github.jofly.duofly.data.Bookmark
 import io.github.jofly.duofly.data.DuoDatabase
 import io.github.jofly.duofly.data.KeptApart
 import io.github.jofly.duofly.data.Language
-import io.github.jofly.duofly.data.LearnMode
+import io.github.jofly.duofly.data.QuizState
 import io.github.jofly.duofly.data.Shot
 import io.github.jofly.duofly.data.ShotStatus
-import io.github.jofly.duofly.learn.Memory
+import io.github.jofly.duofly.learn.JQEngine
 import io.github.jofly.duofly.recognize.TextKey
 import java.io.File
 import java.io.IOException
@@ -46,7 +46,7 @@ class Backup(
     /** Sichert, wenn es Lernstand gibt und die letzte Sicherung schon etwas her ist. */
     suspend fun saveIfOld() {
         val state = db.state().app() ?: return
-        val hasProgress = db.state().bookmarks().any { it.step > 0 }
+        val hasProgress = db.state().bookmarks().any { it.currentItem != null }
         if (hasProgress && clock() - state.lastBackupAt > PAUSE) save()
     }
 
@@ -62,8 +62,10 @@ class Backup(
                 language = state.language?.code,
                 autoSort = state.autoSort,
                 extraFolders = state.extraFolders,
+                skippedFolders = state.skippedFolders,
+                learnRollSize = state.learnRollSize,
                 bookmarks = db.state().bookmarks().map { it.toSaved(index) },
-                shots = shots.map { it.toSaved() },
+                shots = shots.map { it.toSaved(index) },
                 keptApart = db.shots().keptApart().mapNotNull { pair ->
                     index[pair.firstId]?.let { a -> index[pair.secondId]?.let { b -> listOf(a, b) } }
                 },
@@ -88,13 +90,18 @@ class Backup(
         }
     }
 
-    /** Trägt vor dem Abgleich die zusätzlichen Ordner ein, damit deren Bilder gleich gefunden werden. */
+    /** Trägt vor dem Abgleich die Ordnerwahl ein, damit gleich die richtigen Bilder gefunden werden. */
     suspend fun restoreFolders() = lock.withLock {
         withContext(Dispatchers.IO) {
             val content = readIfNewer() ?: return@withContext
             db.withTransaction {
                 val state = db.state().app() ?: AppState()
-                db.state().saveApp(state.copy(extraFolders = (state.extraFolders + content.extraFolders).distinct()))
+                db.state().saveApp(
+                    state.copy(
+                        extraFolders = (state.extraFolders + content.extraFolders).distinct(),
+                        skippedFolders = (state.skippedFolders + content.skippedFolders).distinct(),
+                    ),
+                )
             }
         }
     }
@@ -147,6 +154,10 @@ class Backup(
             ids[match.index] = row.id
             shots.update(row.with(match.value, lastSaved[language] ?: 0))
         }
+        for ((number, saved) in content.shots.withIndex()) {
+            val first = saved.group?.let(ids::get) ?: continue
+            ids[number]?.let { shots.setGroup(it, first) }
+        }
         if (!content.hasWholeTexts) shots.markIncompleteTexts()
         for (saved in content.bookmarks) saved.toBookmark(ids)?.let { db.state().saveBookmark(it) }
         shots.keepApart(
@@ -160,6 +171,7 @@ class Backup(
             state.copy(
                 language = state.language ?: Language.ofCode(content.language),
                 autoSort = content.autoSort,
+                learnRollSize = content.learnRollSize,
                 lastBackupAt = content.savedAt,
             ),
         )
@@ -177,7 +189,8 @@ class Backup(
             searchText = saved.text?.let(TextKey::of) ?: searchText,
             note = saved.note,
             guess = Language.ofCode(saved.guess),
-            memory = saved.memory,
+            quiz = saved.quiz(),
+            groupChecked = saved.groupChecked,
             seenAt = saved.seenAt,
         )
     }
@@ -188,6 +201,8 @@ class Backup(
         val language: String? = null,
         val autoSort: Boolean = true,
         val extraFolders: List<String> = emptyList(),
+        val skippedFolders: List<String> = emptyList(),
+        val learnRollSize: Int = JQEngine.LEARN_ROLL_SIZE,
         val bookmarks: List<SavedBookmark> = emptyList(),
         val shots: List<SavedShot> = emptyList(),
         /** Paare von Nummern aus [shots]. */
@@ -207,33 +222,52 @@ class Backup(
         val textIsEdited: Boolean = false,
         val note: String = "",
         val guess: String? = null,
-        val memory: Memory? = null,
+        val rating: Int? = null,
+        val ratedAt: Long? = null,
+        val isReady: Boolean = false,
+        val onLearnRoll: Boolean = false,
+        val tasksBlocked: Int = 0,
+        /** Nummer des ersten Bildes der Gruppe aus [Content.shots]. */
+        val group: Int? = null,
+        val groupChecked: Boolean = false,
         val seenAt: Long? = null,
-    )
+        /** So stand die Bewertung in Sicherungen bis Version 1.1. */
+        val memory: OldMemory? = null,
+    ) {
+        fun quiz(): QuizState = if (memory == null) {
+            QuizState(rating, ratedAt, isReady, onLearnRoll, tasksBlocked)
+        } else {
+            QuizState(memory.rating, memory.ratedAt, memory.rating == JQEngine.READY, tasksBlocked = JQEngine.blocksAfter(memory.rating))
+        }
+    }
+
+    @Serializable
+    private class OldMemory(val rating: Int, val ratedAt: Long = 0)
 
     @Serializable
     private class SavedBookmark(
         val language: String,
-        /** Nummer aus [Content.shots]. */
+        /** Der gezeigte Eintrag als Nummer aus [Content.shots]. */
         val shot: Int? = null,
-        val isReview: Boolean = false,
-        val position: Long = 0,
-        val step: Long = 0,
-        val reviewsInARow: Int = 0,
-        val mode: LearnMode = LearnMode.ALL,
+        val picture: Int = 0,
+        val next: Int? = null,
+        val noAsk: List<Int> = emptyList(),
         val updatedAt: Long = 0,
     ) {
         fun toBookmark(ids: Map<Int, Long>) = Language.ofCode(language)?.let {
-            Bookmark(it, shot?.let(ids::get), isReview, position, step, reviewsInARow, mode, updatedAt)
+            Bookmark(it, shot?.let(ids::get), picture, next?.let(ids::get), noAsk.mapNotNull(ids::get), updatedAt)
         }
     }
 
-    private fun Shot.toSaved() = SavedShot(
-        fileName, sizeBytes, status, language?.code, position, text, textIsEdited, note, guess?.code, memory, seenAt,
+    private fun Shot.toSaved(index: Map<Long, Int>) = SavedShot(
+        fileName, sizeBytes, status, language?.code, position, text, textIsEdited, note, guess?.code,
+        quiz.rating, quiz.ratedAt, quiz.isReady, quiz.onLearnRoll, quiz.tasksBlocked, groupId?.let(index::get), groupChecked, seenAt,
     )
 
     private fun Bookmark.toSaved(index: Map<Long, Int>) =
-        SavedBookmark(language.code, shotId?.let(index::get), isReview, position, step, reviewsInARow, mode, updatedAt)
+        SavedBookmark(
+            language.code, currentItem?.let(index::get), picture, nextItem?.let(index::get), noAsk.mapNotNull(index::get), updatedAt,
+        )
 
     private companion object {
         const val PAUSE = 10 * 60 * 1000L

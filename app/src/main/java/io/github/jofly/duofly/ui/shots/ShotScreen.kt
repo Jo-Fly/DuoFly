@@ -3,12 +3,14 @@ package io.github.jofly.duofly.ui.shots
 import android.text.format.Formatter
 import androidx.compose.animation.animateContentSize
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.FlowRow
+import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.aspectRatio
@@ -18,7 +20,10 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.safeDrawing
+import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.windowInsetsPadding
+import androidx.compose.foundation.lazy.LazyRow
+import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardOptions
@@ -35,7 +40,6 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableStateOf
-import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.saveable.rememberSaveable
@@ -52,6 +56,7 @@ import androidx.lifecycle.compose.LifecycleEventEffect
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import coil3.compose.AsyncImage
+import io.github.jofly.duofly.data.QuizState
 import io.github.jofly.duofly.data.Shot
 import io.github.jofly.duofly.data.ShotStatus
 import io.github.jofly.duofly.ui.ButtonIcon
@@ -62,6 +67,7 @@ import io.github.jofly.duofly.ui.PageBar
 import io.github.jofly.duofly.ui.ShotActions
 import io.github.jofly.duofly.ui.learn.ratingLabel
 import io.github.jofly.duofly.ui.rememberImage
+import io.github.jofly.duofly.ui.rememberThumbnail
 import io.github.jofly.duofly.ui.theme.ratingColors
 import java.text.DateFormat
 import java.util.Date
@@ -76,6 +82,7 @@ fun ShotScreen(
     onBack: () -> Unit,
     onEdit: (Long) -> Unit,
     onLearn: () -> Unit,
+    onOpen: (Long) -> Unit,
 ) {
     val shot by model.shot.collectAsStateWithLifecycle()
     LifecycleEventEffect(Lifecycle.Event.ON_PAUSE) { model.save() }
@@ -85,7 +92,7 @@ fun ShotScreen(
             PageBar(now?.file?.nameWithoutExtension.orEmpty(), onBack, now?.language?.label)
             if (now != null) BoxWithConstraints {
                 val picture: @Composable (Modifier) -> Unit = { Picture(now, it) }
-                val details: @Composable (Modifier) -> Unit = { Details(now, model, actions, onBack, onEdit, onLearn, it) }
+                val details: @Composable (Modifier) -> Unit = { Details(now, model, actions, onBack, onEdit, onLearn, onOpen, it) }
                 if (maxWidth > maxHeight * 1.2f) {
                     Row {
                         Box(Modifier.weight(0.42f).fillMaxHeight().verticalScroll(rememberScrollState())) { picture(Modifier) }
@@ -134,6 +141,7 @@ private fun Details(
     onBack: () -> Unit,
     onEdit: (Long) -> Unit,
     onLearn: () -> Unit,
+    onOpen: (Long) -> Unit,
     modifier: Modifier,
 ) {
     val scope = rememberCoroutineScope()
@@ -149,7 +157,7 @@ private fun Details(
                     }
                 },
                 shapes = ButtonDefaults.shapes(),
-            ) { Text("Ab hier lernen") }
+            ) { Text("Jetzt lernen") }
             FilledTonalButton({ onEdit(shot.id) }, shapes = ButtonDefaults.shapes()) {
                 ButtonIcon(Icons.Edit)
                 Text("Bearbeiten")
@@ -163,14 +171,11 @@ private fun Details(
                 Text("Andere Sprache")
             }
             FilledTonalButton(
-                onClick = {
-                    actions.trash(listOf(shot.id))
-                    onBack()
-                },
+                onClick = { actions.trash(listOf(shot.id), onConfirm = onBack) },
                 shapes = ButtonDefaults.shapes(),
             ) {
                 ButtonIcon(Icons.Trash)
-                Text("In den Papierkorb")
+                Text("Löschen …")
             }
         }
         val keyboard = KeyboardOptions(capitalization = KeyboardCapitalization.Sentences)
@@ -186,6 +191,7 @@ private fun Details(
             supportingText = { Text("Zum Suchen und für doppelte Bilder. Erste Zeile: der Satz, darunter die Übersetzung.") },
             minLines = 2, keyboardOptions = keyboard, shape = MaterialTheme.shapes.large,
         )
+        Group(shot, model, actions, onOpen)
         Rating(shot, model, actions)
         FileFacts(shot)
     }
@@ -201,24 +207,68 @@ private fun Details(
     }
 }
 
+private fun state(quiz: QuizState): String = when {
+    quiz.isReady -> "Fertig, nicht mehr im Fragentopf"
+    else -> (if (quiz.onLearnRoll) "Auf der Lernrolle" else "Im Fragentopf") + when (quiz.tasksBlocked) {
+        0 -> ""
+        1 -> ", noch 1 Sperre"
+        else -> ", noch ${quiz.tasksBlocked} Sperren"
+    }
+}
+
+/** Die anderen Bilder, die mit diesem zusammen eine Karte sind. */
+@Composable
+private fun Group(shot: Shot, model: ShotViewModel, actions: ShotActions, onOpen: (Long) -> Unit) {
+    val pictures by model.pictures.collectAsStateWithLifecycle()
+    if (pictures.size < 2) return
+    val colors = MaterialTheme.colorScheme
+    Surface(shape = MaterialTheme.shapes.large, color = colors.tertiaryContainer) {
+        Column(Modifier.fillMaxWidth().padding(vertical = 12.dp), Arrangement.spacedBy(10.dp)) {
+            Text(
+                "Gruppe aus ${pictures.size} Bildern", Modifier.padding(horizontal = 16.dp),
+                style = MaterialTheme.typography.titleSmallEmphasized,
+            )
+            LazyRow(contentPadding = PaddingValues(horizontal = 16.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                itemsIndexed(pictures, key = { _, it -> it.id }) { index, picture ->
+                    val shape = RoundedCornerShape(12.dp)
+                    AsyncImage(
+                        model = rememberThumbnail(picture),
+                        contentDescription = "Bild ${index + 1} von ${pictures.size}",
+                        modifier = Modifier.width(76.dp).aspectRatio(0.56f).clip(shape)
+                            .then(if (picture.id == shot.id) Modifier.border(3.dp, colors.tertiary, shape) else Modifier)
+                            .clickable(enabled = picture.id != shot.id) { onOpen(picture.id) },
+                        contentScale = ContentScale.Crop,
+                    )
+                }
+            }
+            TextButton(
+                { actions.ungroup(shot.id) }, shapes = ButtonDefaults.shapes(), modifier = Modifier.padding(horizontal = 4.dp),
+                colors = ButtonDefaults.textButtonColors(contentColor = colors.onTertiaryContainer),
+            ) { Text("Dieses Bild aus der Gruppe lösen") }
+        }
+    }
+}
+
 @Composable
 private fun Rating(shot: Shot, model: ShotViewModel, actions: ShotActions) {
-    val memory = shot.memory ?: return
-    val comesBack by produceState<String?>(null, memory) { value = model.comesBack(shot) }
+    val pictures by model.pictures.collectAsStateWithLifecycle()
+    // Bei einer Gruppe steht der Lernstand am ersten Bild.
+    val quiz = (pictures.firstOrNull() ?: shot).quiz
+    val rating = quiz.rating ?: return
     val colors = MaterialTheme.ratingColors
-    Surface(shape = MaterialTheme.shapes.large, color = colors.calm(memory.rating), contentColor = colors.onCalm(memory.rating)) {
+    Surface(shape = MaterialTheme.shapes.large, color = colors.calm(rating), contentColor = colors.onCalm(rating)) {
         Row(Modifier.fillMaxWidth().padding(start = 16.dp, end = 4.dp, top = 4.dp, bottom = 4.dp), verticalAlignment = Alignment.CenterVertically) {
             Column(Modifier.weight(1f).padding(vertical = 6.dp)) {
                 Text(
-                    "${memory.rating} von 10: ${ratingLabel(memory.rating)}",
+                    "${rating} von 10: ${ratingLabel(rating)}",
                     style = MaterialTheme.typography.titleSmallEmphasized,
                 )
-                comesBack?.let { Text("Kommt $it wieder", style = MaterialTheme.typography.bodyMedium) }
+                Text(state(quiz), style = MaterialTheme.typography.bodyMedium)
             }
             TextButton(
                 onClick = { actions.resetRating(shot) },
                 shapes = ButtonDefaults.shapes(),
-                colors = ButtonDefaults.textButtonColors(contentColor = colors.onCalm(memory.rating)),
+                colors = ButtonDefaults.textButtonColors(contentColor = colors.onCalm(rating)),
             ) { Text("Löschen") }
         }
     }

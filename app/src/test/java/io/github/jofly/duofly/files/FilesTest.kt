@@ -41,7 +41,7 @@ class FilesTest {
         image("DCIM/Screenshots/.DuoFly-Papierkorb/weg.jpg")
         image("DCIM/Camera/foto.jpg")
 
-        val found = ScreenshotFolders(storage.root).scan(emptyList()).images.associateBy { it.file.name }
+        val found = ScreenshotFolders(storage.root).scan(FolderChoice()).images.associateBy { it.file.name }
 
         assertEquals(setOf("neu.jpg", "a.png", "b.png", "c.jpg", "d.webp", "weg.jpg"), found.keys)
         assertNull(found.getValue("neu.jpg").language)

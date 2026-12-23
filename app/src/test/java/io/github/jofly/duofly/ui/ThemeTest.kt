@@ -3,7 +3,7 @@ package io.github.jofly.duofly.ui
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.toArgb
 import io.github.jofly.duofly.data.Language
-import io.github.jofly.duofly.learn.Scheduler
+import io.github.jofly.duofly.learn.JQEngine
 import io.github.jofly.duofly.ui.theme.BadgeColors
 import io.github.jofly.duofly.ui.theme.RatingColors
 import io.github.jofly.duofly.ui.theme.Tones
@@ -47,7 +47,7 @@ class ThemeTest {
     @Test
     fun `Zahlen auf der Bewertungsleiste sind lesbar`() {
         for (isDark in listOf(false, true)) RatingColors(isDark).run {
-            for (rating in Scheduler.RATINGS) {
+            for (rating in JQEngine.RATINGS) {
                 assertReadable("Stufe $rating ruhig", onCalm(rating), calm(rating))
                 assertReadable("Stufe $rating kräftig", onVivid, vivid(rating))
             }

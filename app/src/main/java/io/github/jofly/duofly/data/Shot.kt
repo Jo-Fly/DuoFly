@@ -5,7 +5,7 @@ import androidx.room.Embedded
 import androidx.room.Entity
 import androidx.room.Index
 import androidx.room.PrimaryKey
-import io.github.jofly.duofly.learn.Memory
+import io.github.jofly.duofly.learn.JQEngine
 import java.io.File
 
 enum class ShotStatus {
@@ -28,13 +28,28 @@ enum class ShotStatus {
     MISSING,
 }
 
+/**
+ * Lernstand eines Eintrags. Bei einer Gruppe steht er nur am ersten Bild; die Spalten heißen wie in JQuiz,
+ * siehe [JQEngine].
+ */
+data class QuizState(
+    val rating: Int? = null,
+    val ratedAt: Long? = null,
+    /** Fertig, also nicht mehr im Fragentopf. */
+    @ColumnInfo(defaultValue = "0") val isReady: Boolean = false,
+    @ColumnInfo(defaultValue = "0") val onLearnRoll: Boolean = false,
+    /** Sperren: So oft wird der Eintrag beim Ziehen noch übersprungen. */
+    @ColumnInfo(defaultValue = "0") val tasksBlocked: Int = 0,
+)
+
 /** Ein Screenshot samt allem, was die App über ihn weiß. */
 @Entity(
     tableName = "shots",
     indices = [
         Index("path", unique = true),
         Index("language", "status", "position"),
-        Index("status"),
+        Index("status", "takenAt"),
+        Index("groupId"),
     ],
 )
 data class Shot(
@@ -42,7 +57,7 @@ data class Shot(
     val path: String,
     val status: ShotStatus,
     val language: Language? = null,
-    /** Platz in der Lernreihe dieser Sprache. Neue Bilder kommen ans Ende, nie vor das Lesezeichen. */
+    /** Platz in der Übersicht dieser Sprache; neue Bilder kommen ans Ende. */
     val position: Long = 0,
     val takenAt: Long,
     val modifiedAt: Long,
@@ -55,14 +70,17 @@ data class Shot(
     val note: String = "",
     /** Vermutung der App bei [ShotStatus.UNSURE]. */
     val guess: Language? = null,
-    /** Lernstand; null, solange das Bild nicht bewertet wurde. */
-    @Embedded val memory: Memory? = null,
+    @Embedded val quiz: QuizState = QuizState(),
     val seenAt: Long? = null,
     /** Wo die Datei lag, bevor die App sie verschoben hat. */
     val originalPath: String? = null,
     val trashedAt: Long? = null,
     /** Den Text hat eine ältere Fassung der App gelesen, vielleicht nicht vollständig. Bis zum Neulesen gilt er weiter. */
     @ColumnInfo(defaultValue = "0") val readAgain: Boolean = false,
+    /** Gehört als weiteres Bild zu diesem ersten Bild einer Gruppe; null bei einzelnen und ersten Bildern. */
+    val groupId: Long? = null,
+    /** Schon verglichen, ob es zu einem Bild davor gehört, oder von Hand entschieden. */
+    @ColumnInfo(defaultValue = "0") val groupChecked: Boolean = false,
 ) {
     val file: File get() = File(path)
     val fileName: String get() = file.name
@@ -78,6 +96,9 @@ data class ShotTile(
     val rating: Int?,
     val note: String,
     val text: String?,
+    val groupId: Long?,
+    val isReady: Boolean,
+    val onLearnRoll: Boolean,
 )
 
 /** Was Raster und Suche von einem zugeordneten Bild brauchen. */
@@ -93,13 +114,18 @@ data class ShotFile(
     val modifiedAt: Long,
 )
 
-data class LanguageCount(
+/** Zahlen einer Sprache; eine Gruppe zählt als ein Eintrag. */
+data class QuizCounts(
     val language: Language,
     val total: Int,
-    val rated: Int,
-    val weak: Int,
-    val due: Int,
-)
+    /** Größe des Fragentopfs, die Lernrolle eingeschlossen. */
+    val unAsked: Int,
+    val learnRoll: Int,
+    /** Noch nie bewertet und nicht auf der Lernrolle. */
+    val fresh: Int,
+) {
+    val ready: Int get() = total - unAsked
+}
 
 data class StatusCount(val status: ShotStatus, val count: Int)
 

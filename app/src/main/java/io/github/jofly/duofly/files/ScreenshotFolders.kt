@@ -4,6 +4,14 @@ import io.github.jofly.duofly.data.Language
 import java.io.File
 import java.util.concurrent.ConcurrentHashMap
 
+/** Welche Ordner durchgesehen werden. */
+data class FolderChoice(
+    /** Selbst hinzugefügte. */
+    val extra: List<String> = emptyList(),
+    /** Übliche Screenshot-Ordner, aus denen nichts Neues kommen soll. */
+    val skipped: List<String> = emptyList(),
+)
+
 /** Eine gefundene Bilddatei und was ihr Ordner über sie verrät. */
 data class FoundImage(
     val file: File,
@@ -37,13 +45,17 @@ class ScreenshotFolders(val storage: File) {
     /** Übliche Orte; Samsung und Xiaomi nehmen DCIM, Google und die meisten anderen Pictures. */
     fun usual(): List<File> = USUAL.map { File(storage, it) }.filter { it.isDirectory }
 
-    fun roots(extra: List<String>): List<File> =
-        (usual() + extra.map(::File).filter { it.isDirectory }).distinctBy { it.path }
+    fun roots(choice: FolderChoice): List<File> =
+        (usual() + choice.extra.map(::File).filter { it.isDirectory }).distinctBy { it.path }
+
+    /** Ordner, in denen neue Screenshots gesucht werden. */
+    fun watched(choice: FolderChoice): List<File> = roots(choice).filter { it.path !in choice.skipped }
 
     /** Der Ordner, in dem Neues angelegt wird, wenn ein Bild nicht schon in einem der Hauptordner liegt. */
-    fun main(extra: List<String>): File = roots(extra).firstOrNull() ?: File(storage, USUAL.first())
+    fun main(choice: FolderChoice): File = watched(choice).firstOrNull() ?: File(storage, USUAL.first())
 
-    fun scan(extra: List<String>): FolderScan {
+    /** Aus abgewählten Ordnern kommen nur noch die Bilder, die dort schon in Sprachordnern liegen. */
+    fun scan(choice: FolderChoice): FolderScan {
         val images = LinkedHashMap<String, FoundImage>()
         val readable = ArrayList<File>()
 
@@ -53,7 +65,7 @@ class ScreenshotFolders(val storage: File) {
                 FoundImage(file, size, file.lastModified(), language, isDuolingo, isInTrash)
         }
 
-        fun visit(folder: File, language: Language?, isDuolingo: Boolean, depth: Int) {
+        fun visit(folder: File, language: Language?, isDuolingo: Boolean, depth: Int, skipsLoose: Boolean = false) {
             val children = folder.listFiles() ?: return
             readable += folder
             for (child in children) {
@@ -70,13 +82,13 @@ class ScreenshotFolders(val storage: File) {
                         language != null -> visit(child, language, isDuolingo = true, depth + 1)
                         "duolingo" in child.name.lowercase() -> visit(child, null, isDuolingo = true, depth + 1)
                     }
-                } else if (isImage(child)) {
+                } else if (!skipsLoose && isImage(child)) {
                     add(child, language, isDuolingo)
                 }
             }
         }
-        for (root in roots(extra)) {
-            visit(root, Language.ofFolder(root.name), "duolingo" in root.name.lowercase(), depth = 0)
+        for (root in roots(choice)) {
+            visit(root, Language.ofFolder(root.name), "duolingo" in root.name.lowercase(), depth = 0, skipsLoose = root.path in choice.skipped)
         }
         return FolderScan(images.values.toList(), readable.distinctBy { it.path })
     }
@@ -95,10 +107,10 @@ class ScreenshotFolders(val storage: File) {
     }
 
     /** Der Hauptordner, zu dem eine Datei gehört. */
-    fun rootOf(file: File, extra: List<String>): File =
-        roots(extra).filter { file.path.startsWith(it.path + File.separator) }.maxByOrNull { it.path.length }
+    fun rootOf(file: File, choice: FolderChoice): File =
+        roots(choice).filter { file.path.startsWith(it.path + File.separator) }.maxByOrNull { it.path.length }
             ?.takeIf { Language.ofFolder(it.name) == null }
-            ?: main(extra)
+            ?: main(choice)
 
     fun trashFolder(root: File): File = File(root, TRASH)
 

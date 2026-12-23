@@ -11,6 +11,7 @@ import com.google.mlkit.vision.text.TextRecognition
 import com.google.mlkit.vision.text.latin.TextRecognizerOptions
 import com.googlecode.tesseract.android.TessBaseAPI
 import io.github.jofly.duofly.data.Language
+import io.github.jofly.duofly.files.LookReader
 import java.io.File
 import java.io.IOException
 import kotlin.coroutines.resume
@@ -29,7 +30,7 @@ import kotlinx.coroutines.withContext
  * Lateinische Schrift erkennt ML Kit, Kyrillisch und Griechisch übernimmt Tesseract. Beide sind nicht
  * für gleichzeitige Aufrufe gemacht, darum wird ein Bild nach dem anderen gelesen.
  */
-class ScreenshotReader(private val context: Context) {
+class ScreenshotReader(private val context: Context) : LookReader {
     private val lock = Mutex()
     private val latin by lazy { TextRecognition.getClient(TextRecognizerOptions.DEFAULT_OPTIONS) }
     private val tesseract = HashMap<ScriptModel, TessBaseAPI>()
@@ -50,6 +51,34 @@ class ScreenshotReader(private val context: Context) {
                 bitmap.getPixels(pixels, 0, bitmap.width, 0, 0, bitmap.width, bitmap.height)
                 val page = Page(bitmap.width, bitmap.height, pixels)
                 recognizer.recognize(page, lines, isKnownDuolingo, neighbour, language)
+            } finally {
+                bitmap.recycle()
+            }
+        }
+    }
+
+    override suspend fun look(file: File): Look? = withContext(Dispatchers.Default) {
+        val size = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+        BitmapFactory.decodeFile(file.path, size)
+        if (size.outWidth < MIN_SIDE || size.outHeight < MIN_SIDE) return@withContext null
+        val options = BitmapFactory.Options().apply {
+            inSampleSize = Integer.highestOneBit((size.outWidth / Look.WIDTH / 2).coerceAtLeast(1))
+        }
+        val bitmap = BitmapFactory.decodeFile(file.path, options) ?: return@withContext null
+        val small = Bitmap.createScaledBitmap(bitmap, Look.WIDTH, Look.HEIGHT, true)
+        val cells = IntArray(Look.WIDTH * Look.HEIGHT)
+        small.getPixels(cells, 0, Look.WIDTH, 0, 0, Look.WIDTH, Look.HEIGHT)
+        if (small !== bitmap) small.recycle()
+        bitmap.recycle()
+        Look(cells)
+    }
+
+    override suspend fun lines(file: File): List<String> = lock.withLock {
+        withContext(Dispatchers.Default) {
+            val bitmap = decode(file) ?: return@withContext emptyList()
+            try {
+                latin.process(InputImage.fromBitmap(bitmap, 0)).await().toLines()
+                    .filter { it.confidence >= READABLE && it.box.bottom > bitmap.height * STATUS_BAR }.sortedBy { it.box.top }.map { it.text }
             } finally {
                 bitmap.recycle()
             }
@@ -149,6 +178,10 @@ class ScreenshotReader(private val context: Context) {
 
     private companion object {
         const val MIN_SIDE = 200
+        const val READABLE = 0.4f
+
+        /** Oben stehen Uhr und Akku, die gehören nicht zum Text. */
+        const val STATUS_BAR = 0.05f
         const val GOOD_WIDTH = 1000
         const val MAX_PIXELS = 6_000_000L
     }

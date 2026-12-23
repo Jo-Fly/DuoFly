@@ -107,19 +107,37 @@ fun EmptyPage(
     }
 }
 
-/** Rückfrage vor etwas, das sich nicht zurücknehmen lässt. */
+/**
+ * Rückfrage, bevor sich Bilddateien ändern. Das rote Zeichen oben gibt es nur hier.
+ *
+ * @param other zweite Möglichkeit neben [confirm]
+ */
 @Composable
-fun ConfirmDialog(title: String, text: String, confirm: String, onConfirm: () -> Unit, onDismiss: () -> Unit) {
+fun ConfirmDialog(
+    title: String,
+    text: String,
+    confirm: String,
+    onConfirm: () -> Unit,
+    onDismiss: () -> Unit,
+    other: Pair<String, () -> Unit>? = null,
+) {
+    val danger = ButtonDefaults.buttonColors(MaterialTheme.colorScheme.error, MaterialTheme.colorScheme.onError)
     AlertDialog(
         onDismissRequest = onDismiss,
+        icon = { Icon(Icons.Trash, contentDescription = null) },
+        iconContentColor = MaterialTheme.colorScheme.error,
         title = { Text(title) },
-        text = { Text(text) },
+        text = {
+            Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                Text("Ändert deine Bilddateien", color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.labelLargeEmphasized)
+                Text(text)
+            }
+        },
         confirmButton = {
-            Button(
-                onClick = { onDismiss(); onConfirm() },
-                shapes = ButtonDefaults.shapes(),
-                colors = ButtonDefaults.buttonColors(MaterialTheme.colorScheme.error, MaterialTheme.colorScheme.onError),
-            ) { Text(confirm) }
+            Column(horizontalAlignment = Alignment.End) {
+                Button({ onDismiss(); onConfirm() }, shapes = ButtonDefaults.shapes(), colors = danger) { Text(confirm) }
+                if (other != null) Button({ onDismiss(); other.second() }, shapes = ButtonDefaults.shapes(), colors = danger) { Text(other.first) }
+            }
         },
         dismissButton = { TextButton(onDismiss, shapes = ButtonDefaults.shapes()) { Text("Abbrechen") } },
     )

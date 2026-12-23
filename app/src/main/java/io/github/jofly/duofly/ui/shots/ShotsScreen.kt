@@ -121,7 +121,8 @@ fun ShotsScreen(
                 listOf(
                     SelectionAction(Icons.Languages, "Sprache") { isMoving = true },
                     SelectionAction(Icons.Rename, "Umbenennen") { isRenaming = true },
-                    SelectionAction(Icons.Trash, "Papierkorb") { actions.trash(selection.take(tiles)) },
+                    SelectionAction(Icons.Group, "Gruppieren") { if (selection.ids.size > 1) actions.group(selection.take(tiles)) },
+                    SelectionAction(Icons.Trash, "Löschen …") { actions.trash(selection.ids.inOrderOf(tiles), selection::clear) },
                 ),
                 Modifier.align(Alignment.BottomCenter).navigationBarsPadding(),
             )

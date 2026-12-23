@@ -20,7 +20,6 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -43,7 +42,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
-import io.github.jofly.duofly.learn.Scheduler
+import io.github.jofly.duofly.learn.JQEngine
 import io.github.jofly.duofly.ui.theme.ratingColors
 
 private val LABELS = listOf(
@@ -55,7 +54,7 @@ fun ratingLabel(rating: Int): String = "wusste ich " + LABELS[rating - 1]
 
 /**
  * Zehn Stufen von „gar nicht“ bis „sehr gut“. Tippen genügt; wer den Finger liegen lässt, sieht vorher,
- * was die Stufe bedeutet und wann das Bild wiederkommt, und kann noch schieben oder nach oben abbrechen.
+ * was die Stufe bedeutet und was sie bewirkt, und kann noch schieben oder nach oben abbrechen.
  *
  * @param last frühere Bewertung dieses Bildes, wird markiert
  * @param idle Zeile über der Leiste, solange niemand sie berührt
@@ -64,21 +63,18 @@ fun ratingLabel(rating: Int): String = "wusste ich " + LABELS[rating - 1]
 fun RatingBar(
     last: Int?,
     isEnabled: Boolean,
-    preview: suspend (Int) -> String?,
     onRate: (Int) -> Unit,
     modifier: Modifier = Modifier,
     idle: @Composable () -> Unit,
 ) {
     var pressed by remember { mutableStateOf<Int?>(null) }
-    var comesBack by remember { mutableStateOf<String?>(null) }
     val haptics = LocalHapticFeedback.current
     val rate by rememberUpdatedState(onRate)
-    LaunchedEffect(pressed) { comesBack = pressed?.let { preview(it) } }
 
     Column(modifier.alpha(if (isEnabled) 1f else 0.4f), verticalArrangement = Arrangement.spacedBy(6.dp)) {
-        Box(Modifier.fillMaxWidth().heightIn(min = 24.dp), contentAlignment = Alignment.CenterStart) {
+        Box(Modifier.fillMaxWidth().heightIn(min = 32.dp), contentAlignment = Alignment.CenterStart) {
             val now = pressed
-            if (now == null) idle() else Explanation(now, comesBack)
+            if (now == null) idle() else Explanation(now)
         }
         Row(
             Modifier
@@ -114,7 +110,7 @@ fun RatingBar(
             horizontalArrangement = Arrangement.spacedBy(4.dp),
             verticalAlignment = Alignment.Bottom,
         ) {
-            for (rating in Scheduler.RATINGS) Segment(rating, pressed, isLast = rating == last, isEnabled) { rate(rating) }
+            for (rating in JQEngine.RATINGS) Segment(rating, pressed, isLast = rating == last, isEnabled) { rate(rating) }
         }
     }
 }
@@ -170,7 +166,7 @@ private fun RowScope.Segment(
 }
 
 @Composable
-private fun Explanation(rating: Int, comesBack: String?) {
+private fun Explanation(rating: Int) {
     Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(12.dp)) {
         Text(
             ratingLabel(rating).replaceFirstChar { it.uppercase() },
@@ -179,7 +175,7 @@ private fun Explanation(rating: Int, comesBack: String?) {
             maxLines = 1,
         )
         Text(
-            comesBack?.let { "kommt $it wieder" }.orEmpty(),
+            JQEngine.describe(rating),
             Modifier.weight(1f),
             style = MaterialTheme.typography.bodySmall,
             color = MaterialTheme.colorScheme.onSurfaceVariant,

@@ -85,13 +85,11 @@ class SortService : Service() {
 
     private fun notification(progress: SortProgress): Notification {
         val open = PendingIntent.getActivity(
-            this, 0, Intent(this, MainActivity::class.java), PendingIntent.FLAG_IMMUTABLE,
+            this, 0, MainActivity.intentForSettings(this), PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT,
         )
         return NotificationCompat.Builder(this, CHANNEL)
             .setSmallIcon(R.drawable.ic_notification)
-            .setContentTitle(
-                if (progress is SortProgress.Reading) "Texte werden gelesen" else "Screenshots werden einsortiert",
-            )
+            .setContentTitle(title(progress))
             .setContentIntent(open)
             .setOngoing(true)
             .setOnlyAlertOnce(true)
@@ -121,6 +119,12 @@ class SortService : Service() {
             } catch (e: IllegalStateException) {
                 Log.i(TAG, "Dienst nicht gestartet: ${e.message}")
             }
+        }
+
+        fun title(progress: SortProgress): String = when (progress) {
+            is SortProgress.Reading -> "Texte werden gelesen"
+            is SortProgress.Grouping -> "Gruppen werden gesucht"
+            else -> "Screenshots werden einsortiert"
         }
 
         /** „120 von 4 321, noch etwa 50 Minuten“ */

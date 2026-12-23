@@ -8,7 +8,6 @@ import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import io.github.jofly.duofly.AppContainer
 import io.github.jofly.duofly.data.Shot
-import io.github.jofly.duofly.learn.Scheduler
 import kotlinx.coroutines.FlowPreview
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
@@ -36,6 +35,10 @@ class ShotViewModel(private val app: AppContainer, private val id: Long) : ViewM
         savedNote = shot.note
     }.stateIn(viewModelScope, SharingStarted.Eagerly, null)
 
+    /** Alle Bilder der Gruppe; bei einem einzelnen Bild nur dieses. */
+    val pictures: StateFlow<List<Shot>> =
+        app.db.shots().observeGroupOf(id).stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), emptyList())
+
     init {
         viewModelScope.launch { snapshotFlow { text to note }.debounce(700).collect { save() } }
     }
@@ -53,13 +56,6 @@ class ShotViewModel(private val app: AppContainer, private val id: Long) : ViewM
     }
 
     override fun onCleared() = save()
-
-    /** „in etwa 4 Tagen“; null, wenn das Bild nicht von selbst wiederkommt */
-    suspend fun comesBack(shot: Shot): String? {
-        val memory = shot.memory ?: return null
-        val step = shot.language?.let { app.db.state().bookmark(it)?.step } ?: 0
-        return Scheduler.describeReturn(memory, step, System.currentTimeMillis())
-    }
 
     suspend fun learnFromHere() {
         app.learn.jumpTo(id)

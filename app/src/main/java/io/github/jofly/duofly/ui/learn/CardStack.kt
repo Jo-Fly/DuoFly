@@ -16,7 +16,6 @@ import androidx.compose.foundation.gestures.calculateZoom
 import androidx.compose.foundation.layout.Box
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.Stable
@@ -49,6 +48,7 @@ import kotlin.math.abs
 import kotlin.math.max
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 
 /** Wo eine Karte liegt: links aus dem Bild, obenauf oder wartend darunter. */
@@ -60,7 +60,12 @@ private enum class Place { PREVIOUS, CURRENT, NEXT }
  * Eine Karte kennt nur ihren Platz. Wechselt der, gleitet sie von dort, wo sie gerade ist, an den neuen.
  * Darum kann man beliebig schnell weiterwischen oder bewerten, ohne dass etwas springt oder neu lädt.
  *
+ * Wischen nach links oder rechts und Tippen an den Rand blättern, Doppeltippen und zwei Finger vergrößern,
+ * Wischen nach unten wirft die Karte weg.
+ *
  * @param next schaltet weiter; false, wenn es nicht ging (dann gleitet die Karte zurück)
+ * @param onThrow nimmt die weggeworfene Karte aus dem Stapel; null, wenn das gerade nicht geht
+ * @param onPull wie weit die Karte schon nach unten gezogen ist, 0 bis 1; ab 1 fliegt sie beim Loslassen
  * @param card zeichnet eine Karte; der Modifier gehört an ihr äußerstes Element
  */
 @Composable
@@ -71,6 +76,8 @@ fun CardStack(
     next: suspend () -> Boolean,
     previous: suspend () -> Boolean,
     modifier: Modifier = Modifier,
+    onThrow: (suspend () -> Boolean)? = null,
+    onPull: (Float) -> Unit = {},
     card: @Composable (key: Long, isCurrent: Boolean, isZoomed: Boolean, modifier: Modifier) -> Unit,
 ) {
     val scope = rememberCoroutineScope()
@@ -79,21 +86,25 @@ fun CardStack(
     SideEffect {
         stack.next = next
         stack.previous = previous
+        stack.onThrow = onThrow
+        stack.onPull = onPull
         stack.show(previousKey, currentKey, nextKey)
     }
     Box(
         modifier
             .clipToBounds()
             .onSizeChanged { stack.stage = it }
-            .pointerInput(stack) { detectCardGestures(stack) },
+            .pointerInput(stack) { detectCardGestures(stack, scope) },
         contentAlignment = Alignment.Center,
     ) {
         // Von unten nach oben gezeichnet.
         val places = listOf(nextKey to Place.NEXT, currentKey to Place.CURRENT, previousKey to Place.PREVIOUS)
-        for ((cardKey, place) in places) if (cardKey != null) key(cardKey) {
+            .mapNotNull { (cardKey, place) -> cardKey?.let { it to place } }
+        // Der Schlüssel muss direkt in der Schleife stehen, ohne if davor: Nur dann zieht eine Karte mit all
+        // ihrem Zustand um, wenn sie den Platz wechselt, statt weggeworfen und neu gebaut zu werden.
+        for ((cardKey, place) in places) key(cardKey) {
             val state = remember { stack.card(cardKey, place) }
-            DisposableEffect(state) { onDispose { stack.forget(cardKey) } }
-            LaunchedEffect(place) { state.settle(place) }
+            LaunchedEffect(place) { state.moveTo(place) }
             val shade = MaterialTheme.colorScheme.surfaceDim
             card(
                 cardKey,
@@ -108,7 +119,7 @@ fun CardStack(
                         scaleY = shrink * state.zoom.scale
                         // Die wartende Karte schaut rechts ein Stück hervor: Da kommt noch etwas.
                         translationX = state.x.value * stack.stage.width * TRAVEL + PEEK.toPx() * depth + state.zoom.offset.x
-                        translationY = state.zoom.offset.y
+                        translationY = state.zoom.offset.y + state.y.value * stack.stage.height
                     }
                     .shade(shade) { state.depth.value.coerceIn(0f, 1f) * 0.5f },
             )
@@ -130,9 +141,14 @@ private fun Modifier.shade(color: Color, alpha: () -> Float) = drawWithContent {
 private class Glide(initial: Float, private val scope: CoroutineScope, private val spec: AnimationSpec<Float>) {
     var value by mutableFloatStateOf(initial)
         private set
-    private var target = initial
+    var target = initial
+        private set
     private var speed = 0f
     private var job: Job? = null
+
+    suspend fun join() {
+        job?.join()
+    }
 
     fun jump(to: Float) {
         job?.cancel()
@@ -160,13 +176,27 @@ private class CardState(place: Place, scope: CoroutineScope, spec: AnimationSpec
     /** 0 = in der Mitte, -1 = links aus dem Bild */
     val x = Glide(restingX(place), scope, spec)
 
+    /** 0 = in der Mitte, 1 = nach unten aus dem Bild */
+    val y = Glide(0f, scope, spec)
+
     /** 0 = obenauf, 1 = wartet unter einer anderen */
     val depth = Glide(restingDepth(place), scope, spec)
     val zoom = ZoomState(scope, spec)
 
+    /** Eine weggeworfene Karte fällt erst ganz aus dem Bild, bevor sie links auf das Zurückholen wartet. */
+    suspend fun moveTo(place: Place) {
+        if (place == Place.PREVIOUS && y.target > 1f) {
+            y.join()
+            x.jump(-1f)
+            y.jump(0f)
+        }
+        settle(place)
+    }
+
     fun settle(place: Place) {
         x.glide(restingX(place))
         depth.glide(restingDepth(place))
+        y.glide(0f)
         if (place != Place.CURRENT) zoom.reset()
     }
 
@@ -192,20 +222,71 @@ private class StackState(private val scope: CoroutineScope, private val spec: An
     var stage by mutableStateOf(IntSize.Zero)
     var next: suspend () -> Boolean = { false }
     var previous: suspend () -> Boolean = { false }
+    var onThrow: (suspend () -> Boolean)? = null
+    var onPull: (Float) -> Unit = {}
+
+    /** Wie weit der Finger die Karte nach unten gezogen hat, in Bühnenhöhen. */
+    private var pull = 0f
 
     val zoom: ZoomState? get() = cards[currentKey]?.zoom?.also { it.stage = stage }
 
     fun card(key: Long, place: Place) = cards.getOrPut(key) { CardState(place, scope, spec) }
-
-    fun forget(key: Long) {
-        cards.remove(key)
-    }
 
     fun show(previousKey: Long?, currentKey: Long?, nextKey: Long?) {
         if (currentKey != this.currentKey) isTurning = false
         this.previousKey = previousKey
         this.currentKey = currentKey
         this.nextKey = nextKey
+        // Erst hier aufräumen: Wer noch unter den dreien ist, behält Vergrößerung und Bewegung.
+        cards.keys.retainAll(setOfNotNull(previousKey, currentKey, nextKey))
+    }
+
+    /** Blättert ohne Wischen, etwa nach einem Tipp an den Rand. */
+    fun page(isForward: Boolean) {
+        if (isTurning || stage.width == 0) return
+        drag = 0f
+        when {
+            isForward && cards[nextKey] != null -> {
+                cards[currentKey]?.x?.glide(-1f)
+                cards[nextKey]?.depth?.glide(0f)
+                turn(next)
+            }
+            !isForward && cards[previousKey] != null -> {
+                cards[previousKey]?.x?.glide(0f)
+                cards[currentKey]?.depth?.glide(1f)
+                turn(previous)
+            }
+        }
+    }
+
+    fun pullBy(pixels: Float) {
+        val current = cards[currentKey] ?: return
+        if (isTurning || stage.height == 0) return
+        pull = (pull + pixels / stage.height).coerceAtLeast(0f)
+        // Lässt sich nichts wegwerfen, gibt die Karte nur ein wenig nach.
+        current.y.jump(if (onThrow != null) pull else pull / (1 + 8 * pull))
+        onPull(if (onThrow != null) (pull / PULL).coerceAtMost(1f) else 0f)
+    }
+
+    /** @param velocity Bildpunkte je Sekunde */
+    fun releasePull(velocity: Float) {
+        val action = onThrow
+        val isFar = pull >= PULL || pull > PULL / 3 && velocity / stage.height.coerceAtLeast(1) > FLING
+        pull = 0f
+        onPull(0f)
+        if (isTurning) return
+        if (action == null || !isFar) return settle()
+        cards[currentKey]?.y?.glide(1.1f)
+        cards[nextKey]?.depth?.glide(0f)
+        turn(action)
+    }
+
+    /** Der zweite Finger ist dazugekommen: doch kein Wischen, sondern Vergrößern. */
+    fun cancelDrag() {
+        drag = 0f
+        pull = 0f
+        onPull(0f)
+        if (!isTurning) settle()
     }
 
     fun dragBy(pixels: Float) {
@@ -257,8 +338,11 @@ private class StackState(private val scope: CoroutineScope, private val spec: An
 
     private fun turn(action: suspend () -> Boolean) {
         isTurning = true
+        val from = currentKey
         scope.launch {
-            if (!action()) {
+            // Kommt keine neue Karte, darf der Stapel nicht für immer auf sie warten.
+            if (action()) delay(PATIENCE)
+            if (isTurning && currentKey == from) {
                 isTurning = false
                 settle()
             }
@@ -270,12 +354,18 @@ private class StackState(private val scope: CoroutineScope, private val spec: An
         cards[currentKey]?.let { state ->
             state.x.glide(0f)
             state.depth.glide(0f)
+            state.y.glide(0f)
         }
         cards[nextKey]?.settle(Place.NEXT)
     }
 
     private companion object {
         const val THRESHOLD = 0.24f
+
+        /** So weit muss man nach unten ziehen, in Bühnenhöhen; mit Schwung genügt ein Drittel davon. */
+        const val PULL = 0.22f
+        const val FLING = 0.9f
+        const val PATIENCE = 800L
     }
 }
 
@@ -350,13 +440,20 @@ private class ZoomState(private val scope: CoroutineScope, private val spec: Ani
     }
 }
 
-private enum class Gesture { UNDECIDED, SWIPE, ZOOM, OTHER }
+private enum class Gesture { UNDECIDED, SWIPE, PULL, ZOOM, OTHER }
 
-private suspend fun PointerInputScope.detectCardGestures(stack: StackState) {
+/** So breit sind die Ränder links und rechts, an denen ein einzelner Tipp blättert. */
+private const val EDGE = 0.3f
+
+private suspend fun PointerInputScope.detectCardGestures(stack: StackState, scope: CoroutineScope) {
     var lastTapAt = 0L
     var lastTap = Offset.Zero
+    var waitingTap: Job? = null
     awaitEachGesture {
         val down = awaitFirstDown(requireUnconsumed = false)
+        // Ein zweiter Tipp macht aus dem ersten einen Doppeltipp, dann wird nicht geblättert.
+        val hadWaitingTap = waitingTap?.isActive == true
+        waitingTap?.cancel()
         val tracker = VelocityTracker().apply { addPointerInputChange(down) }
         val middle = size.center.toOffset()
         val zoom = stack.zoom
@@ -368,36 +465,47 @@ private suspend fun PointerInputScope.detectCardGestures(stack: StackState) {
             val first = event.changes.first()
             tracker.addPointerInputChange(first)
             if (event.changes.none { it.pressed }) {
-                if (gesture == Gesture.UNDECIDED && !first.isConsumed) {
-                    val isDouble = first.uptimeMillis - lastTapAt < viewConfiguration.doubleTapTimeoutMillis + 60 &&
+                if (gesture == Gesture.UNDECIDED && !first.isConsumed && first.uptimeMillis - down.uptimeMillis < viewConfiguration.longPressTimeoutMillis) {
+                    val isDouble = (hadWaitingTap || first.uptimeMillis - lastTapAt < viewConfiguration.doubleTapTimeoutMillis + 60) &&
                         (first.position - lastTap).getDistance() < viewConfiguration.touchSlop * 6
                     if (isDouble) zoom?.toggle(first.position - middle)
                     lastTapAt = if (isDouble) 0 else first.uptimeMillis
                     lastTap = first.position
+                    val side = first.position.x / size.width
+                    if (!isDouble && zoom?.isZoomed != true && (side < EDGE || side > 1 - EDGE)) waitingTap = scope.launch {
+                        delay(viewConfiguration.doubleTapTimeoutMillis)
+                        stack.page(isForward = side > 0.5f)
+                    }
                 }
                 break
             }
             val pan = event.calculatePan()
             path += pan
             val fingers = event.changes.count { it.pressed }
-            if (gesture == Gesture.UNDECIDED) {
+            if (fingers > 1 && gesture != Gesture.ZOOM) {
+                // Zwei Finger setzen selten gleichzeitig auf; der erste ist oft schon ein Stück gerutscht.
+                if (gesture == Gesture.SWIPE || gesture == Gesture.PULL) stack.cancelDrag()
+                gesture = Gesture.ZOOM
+            } else if (gesture == Gesture.UNDECIDED) {
                 gesture = when {
-                    fingers > 1 -> Gesture.ZOOM
                     path.getDistance() < viewConfiguration.touchSlop -> Gesture.UNDECIDED
                     zoom?.isZoomed == true -> Gesture.ZOOM
                     abs(path.x) > abs(path.y) -> Gesture.SWIPE
+                    path.y > 0 -> Gesture.PULL
                     else -> Gesture.OTHER
                 }
             }
             when (gesture) {
                 Gesture.SWIPE -> stack.dragBy(pan.x)
+                Gesture.PULL -> stack.pullBy(pan.y)
                 Gesture.ZOOM -> zoom?.transform(event.calculateCentroid(useCurrent = false) - middle, pan, event.calculateZoom())
                 else -> Unit
             }
-            if (gesture == Gesture.SWIPE || gesture == Gesture.ZOOM) event.changes.forEach { it.consume() }
+            if (gesture != Gesture.UNDECIDED && gesture != Gesture.OTHER) event.changes.forEach { it.consume() }
         }
         when (gesture) {
             Gesture.SWIPE -> stack.release(tracker.calculateVelocity().x)
+            Gesture.PULL -> stack.releasePull(tracker.calculateVelocity().y)
             Gesture.ZOOM -> zoom?.release(tracker.calculateVelocity())
             else -> Unit
         }

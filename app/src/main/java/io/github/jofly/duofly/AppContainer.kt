@@ -12,6 +12,7 @@ import io.github.jofly.duofly.background.SortJob
 import io.github.jofly.duofly.background.SortService
 import io.github.jofly.duofly.data.DuoDatabase
 import io.github.jofly.duofly.files.Backup
+import io.github.jofly.duofly.files.Grouper
 import io.github.jofly.duofly.files.Library
 import io.github.jofly.duofly.files.ScreenshotFolders
 import io.github.jofly.duofly.files.SortProgress
@@ -30,6 +31,7 @@ import kotlinx.coroutines.launch
 /** Alles, was die App genau einmal braucht. Lebt so lange wie der Prozess. */
 class AppContainer(private val context: Context) {
     val messages = Messages()
+    val questions = Questions()
 
     /** Für Arbeit, die einen Bildschirmwechsel überdauern soll. Ein Fehler darin wird gemeldet statt abzustürzen. */
     val scope = CoroutineScope(
@@ -45,7 +47,7 @@ class AppContainer(private val context: Context) {
     val folders = ScreenshotFolders(storage)
     val library = Library(db, folders, ::tellGallery)
     val backup = Backup(db, File(storage, "Documents/DuoFly/duofly-sicherung.json"))
-    val sorter = Sorter(db, folders, library, reader::read, backup)
+    val sorter = Sorter(db, folders, library, reader::read, backup, Grouper(db, library, reader))
     val learn = LearnRepository(db)
 
     /** Beobachtet, ob die App zu sehen ist; nur dann wird von selbst sortiert. */
@@ -91,6 +93,7 @@ class AppContainer(private val context: Context) {
     private suspend fun sort(sortNew: Boolean) {
         if (!sorter.run(sortNew, minAge = FRESH)) {
             sorter.sync()
+            learn.repair()
             return
         }
         // Gerade erst entstandene Screenshots bleiben beim ersten Mal noch liegen.
@@ -99,6 +102,7 @@ class AppContainer(private val context: Context) {
             delay(FRESH)
             sorter.run(minAge = FRESH)
         }
+        learn.repair()
         reader.release()
     }
 
@@ -108,13 +112,14 @@ class AppContainer(private val context: Context) {
         if (!StorageAccess.isGranted(context) || state?.autoSort == false) return
         // Manche Geräte merken sich Änderungen an Ordnern nur auf die Sekunde genau.
         val lastScan = (state?.lastScanAt ?: 0) - 2_000
-        val hasChanged = folders.roots(state?.extraFolders.orEmpty()).any { it.lastModified() > lastScan }
+        val hasChanged = folders.watched(library.folderChoice()).any { it.lastModified() > lastScan }
         if (!hasChanged && db.shots().countNew() == 0) return
         sorter.run(minAge = FRESH_IN_BACKGROUND)
         if (db.shots().countNew() > 0) {
             delay(FRESH_IN_BACKGROUND)
             sorter.run(minAge = FRESH_IN_BACKGROUND)
         }
+        learn.repair()
         reader.release()
     }
 

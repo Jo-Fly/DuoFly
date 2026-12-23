@@ -49,6 +49,10 @@ object Icons {
     val Crop by icon("M7 3v12.5A1.5 1.5 0 0 0 8.5 17H21M3 7h12.5A1.5 1.5 0 0 1 17 8.5V21")
     val Rotate by icon("M19.5 5v5h-5M19 10a7.5 7.5 0 1 0 .5 4")
     val Draw by icon("M4 18.5c2.5-7 4.5-9.5 6-8.5s-2.5 7.5-.5 8 3.5-6 5.5-5.5-.5 4.5 1 5 2.5-.5 4-2")
+    /** Eine Karte fällt vom Stapel. */
+    val OffRoll by icon("M7 4h7a1.5 1.5 0 0 1 1.5 1.5V10M7 4a1.5 1.5 0 0 0-1.5 1.5v9A1.5 1.5 0 0 0 7 16h1.5M15.5 13v7M12 16.8l3.5 3.4 3.5-3.4")
+    val Group by icon("M10 8h8.5A1.5 1.5 0 0 1 20 9.5v9a1.5 1.5 0 0 1-1.5 1.5H10a1.5 1.5 0 0 1-1.5-1.5v-9A1.5 1.5 0 0 1 10 8zM4 15.5V6a2 2 0 0 1 2-2h9.5M11.5 12h5.5M11.5 16h3.5")
+    val Help by icon("M12 4a8 8 0 1 1 0 16a8 8 0 1 1 0-16zM9.7 9.8a2.4 2.4 0 1 1 3.5 2.1c-.8.4-1.2.9-1.2 1.7M12 16.4h.01")
     val Undo by icon("M9 14.5l-4.5-4.5L9 5.5M4.5 10H14a5 5 0 0 1 0 10h-3")
 
     private fun icon(path: String, width: Float = 1.9f, isMirrored: Boolean = false) = lazy {

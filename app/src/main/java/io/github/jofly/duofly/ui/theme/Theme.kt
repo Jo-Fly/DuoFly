@@ -18,7 +18,7 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import io.github.jofly.duofly.data.Language
-import io.github.jofly.duofly.learn.Scheduler
+import io.github.jofly.duofly.learn.JQEngine
 
 /** Farbton der App, solange noch keine Sprache gewählt ist (das Blau des Startsymbols). */
 private const val HOME_HUE = 265f
@@ -38,7 +38,7 @@ class RatingColors(isDark: Boolean) {
     fun onCalm(rating: Int) = onCalm[rating - 1]
     fun vivid(rating: Int) = vivid[rating - 1]
 
-    private fun scale(chroma: Float, tone: Float) = Scheduler.RATINGS.map { rating ->
+    private fun scale(chroma: Float, tone: Float) = JQEngine.RATINGS.map { rating ->
         // Von Rot über Gelb nach Grün; in OKLCH bleibt dabei jede Stufe gleich hell.
         val hue = 25f + (150f - 25f) * (rating - 1) / 9f
         Color(Tones.argb(hue, chroma, tone))

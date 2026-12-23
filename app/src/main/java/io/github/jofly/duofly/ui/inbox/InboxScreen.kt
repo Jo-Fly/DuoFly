@@ -47,9 +47,11 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewModelScope
 import coil3.compose.AsyncImage
 import io.github.jofly.duofly.AppContainer
+import io.github.jofly.duofly.Question
 import io.github.jofly.duofly.data.Language
 import io.github.jofly.duofly.data.Shot
 import io.github.jofly.duofly.data.ShotStatus
+import io.github.jofly.duofly.files.Library
 import io.github.jofly.duofly.files.Outcome
 import io.github.jofly.duofly.ui.ButtonIcon
 import io.github.jofly.duofly.ui.EmptyPage
@@ -79,7 +81,13 @@ class InboxViewModel(private val app: AppContainer) : ViewModel() {
 
     fun ignore(shot: Shot) = decide(listOf(shot)) { library.ignore(listOf(shot.id)) }
 
-    fun trash(shot: Shot) = decide(listOf(shot)) { library.trash(listOf(shot.id)) }
+    fun trash(shot: Shot) = app.questions.ask(
+        Question(
+            "1 Bild löschen?",
+            "Die Bilddatei kommt in den Papierkorb der App und wird nach ${Library.TRASH_DAYS} Tagen endgültig gelöscht.",
+            "In den Papierkorb",
+        ) { decide(listOf(shot)) { library.trash(listOf(shot.id)) } },
+    )
 
     fun acceptGuesses() {
         val guessed = shots.value.orEmpty().filter { it.guess != null }
@@ -184,7 +192,7 @@ private fun Question(shot: Shot, all: List<Shot>, model: InboxViewModel, modifie
             }
             TextButton({ model.trash(shot) }, shapes = ButtonDefaults.shapes()) {
                 ButtonIcon(Icons.Trash)
-                Text("Papierkorb")
+                Text("Löschen …")
             }
         }
         val guessed = all.count { it.guess != null }

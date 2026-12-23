@@ -5,6 +5,7 @@ import io.github.jofly.duofly.data.AppState
 import io.github.jofly.duofly.data.DuoDatabase
 import io.github.jofly.duofly.data.KeptApart
 import io.github.jofly.duofly.data.Language
+import io.github.jofly.duofly.data.QuizState
 import io.github.jofly.duofly.data.Shot
 import io.github.jofly.duofly.data.ShotStatus
 import io.github.jofly.duofly.recognize.TextKey
@@ -39,7 +40,8 @@ class Library(
     /** Führt [block] aus, während keine andere Dateiaktion läuft. */
     suspend fun <T> exclusively(block: suspend () -> T): T = lock.withLock { withContext(Dispatchers.IO) { block() } }
 
-    suspend fun extraFolders(): List<String> = db.state().app()?.extraFolders.orEmpty()
+    suspend fun folderChoice(): FolderChoice =
+        db.state().app()?.let { FolderChoice(it.extraFolders, it.skippedFolders) } ?: FolderChoice()
 
     suspend fun changeSettings(change: (AppState) -> AppState) = db.withTransaction {
         db.state().saveApp(change(db.state().app() ?: AppState()))
@@ -53,7 +55,7 @@ class Library(
      */
     suspend fun removeFolder(path: String) = exclusively {
         changeSettings { it.copy(extraFolders = it.extraFolders - path) }
-        val roots = folders.roots(extraFolders())
+        val roots = folders.roots(folderChoice())
         fun isUnder(file: String, folder: String) = file.startsWith(folder + File.separator)
         for (file in shots.files()) {
             if (!isUnder(file.path, path) || roots.any { isUnder(file.path, it.path) }) continue
@@ -67,22 +69,31 @@ class Library(
         }
     }
 
+    /**
+     * Wählt einen der üblichen Screenshot-Ordner ab oder wieder an. Schon einsortierte Bilder bleiben in beiden
+     * Fällen da; vergessen wird nur, was lose im Ordner liegt und nie zu einer Sprache kam. Dateien ändern sich nicht.
+     */
+    suspend fun setFolderSkipped(path: String, isSkipped: Boolean) = exclusively {
+        changeSettings { it.copy(skippedFolders = if (isSkipped) (it.skippedFolders + path).distinct() else it.skippedFolders - path) }
+        if (!isSkipped) return@exclusively
+        val loose = shots.files().filter { File(it.path).parent == path && it.status in UNSORTED }
+        for (bundle in loose.chunked(500)) db.withTransaction { bundle.forEach { shots.delete(it.id) } }
+    }
+
     // --- Sprache ---
 
     /** Verschiebt Bilder in den Ordner einer Sprache und hängt sie an deren Lernreihe an. */
     suspend fun assign(ids: List<Long>, language: Language): Outcome =
-        forEachShot(ids) { shot ->
+        // Eine Gruppe zieht gemeinsam um, ihr erstes Bild zuerst.
+        forEachShot(wholeGroups(ids)) { shot ->
             if (shot.status == ShotStatus.ACTIVE && shot.language == language) return@forEachShot
             place(shot, language)
         }
 
     /** Nur innerhalb von [exclusively] aufrufen. */
     internal suspend fun place(shot: Shot, language: Language) {
-        val folder = folders.languageFolder(folders.rootOf(shot.file, extraFolders()), language)
+        val folder = folders.languageFolder(folders.rootOf(shot.file, folderChoice()), language)
         val target = FileMover.move(shot.file, folder)
-        val steps = db.state()
-        val oldStep = shot.language?.let { steps.bookmark(it)?.step } ?: 0
-        val newStep = steps.bookmark(language)?.step ?: 0
         db.withTransaction {
             shots.update(
                 shot.copy(
@@ -93,10 +104,8 @@ class Library(
                     guess = null,
                     trashedAt = null,
                     originalPath = shot.originalPath ?: shot.path.takeIf { it != target.path },
-                    // Die Rückkehr zählt in Bildern der jeweiligen Sprache, also umrechnen.
-                    memory = shot.memory?.let { m ->
-                        m.copy(dueStep = m.dueStep?.let { newStep + (it - oldStep).coerceAtLeast(1) })
-                    },
+                    // Auf die Lernrolle der neuen Sprache kommt das Bild erst, wenn es dort gezogen wird.
+                    quiz = shot.quiz.copy(onLearnRoll = shot.quiz.onLearnRoll && shot.language == language),
                 ),
             )
         }
@@ -106,19 +115,97 @@ class Library(
     /** „Gehört nicht dazu“: Das Bild wandert zurück in den Screenshot-Ordner und wird nicht mehr sortiert. */
     suspend fun ignore(ids: List<Long>): Outcome = forEachShot(ids) { shot ->
         val target = if (shot.status == ShotStatus.ACTIVE) {
-            FileMover.move(shot.file, folders.rootOf(shot.file, extraFolders()))
+            FileMover.move(shot.file, folders.rootOf(shot.file, folderChoice()))
         } else {
             shot.file
         }
-        shots.update(shot.copy(path = target.path, status = ShotStatus.IGNORED, language = null, guess = null))
+        shots.update(shot.copy(path = target.path, status = ShotStatus.IGNORED, language = null, guess = null, groupId = null, groupChecked = true, quiz = QuizState()))
         tellGallery(shot.file, target)
+    }
+
+    // --- Gruppen ---
+
+    /** Diese Bilder und die übrigen ihrer Gruppen, jeweils das erste Bild einer Gruppe zuerst. */
+    suspend fun wholeGroups(ids: List<Long>): List<Long> {
+        val order = ids.withIndex().associate { (index, id) -> id to index }
+        val all = ids.chunked(200).flatMap { shots.withGroups(it) }.distinctBy { it.id }
+        val rank = all.groupBy { it.groupId ?: it.id }.mapValues { (_, group) -> group.minOf { order[it.id] ?: Int.MAX_VALUE } }
+        return all.sortedWith(compareBy({ rank[it.groupId ?: it.id] }, { it.groupId != null }, { it.takenAt }, { it.id })).map { it.id }
+    }
+
+    /** Fasst Bilder zu einem Eintrag zusammen; das zuerst aufgenommene steht vorn. */
+    suspend fun group(ids: List<Long>): Outcome {
+        val chosen = ids.chunked(200).flatMap { shots.byIds(it) }.filter { it.status == ShotStatus.ACTIVE }
+            .sortedWith(compareBy({ it.takenAt }, { it.id }))
+        val first = chosen.firstOrNull() ?: return Outcome.NOTHING
+        val head = first.groupId ?: first.id
+        return forEachShot(chosen.map { it.id } - head) { join(it, head) }
+    }
+
+    /** Macht aus einem Bild einer Gruppe wieder einen eigenen Eintrag. Lag das erste vorn, rückt das zweite nach. */
+    suspend fun ungroup(id: Long) = exclusively {
+        db.withTransaction {
+            val shot = shots.byId(id) ?: return@withTransaction
+            val language = shot.language ?: return@withTransaction
+            val rest = shots.pictures(shot.groupId ?: shot.id).filter { it.id != id }
+            val alone = shot.copy(groupId = null, groupChecked = true, position = shots.lastPosition(language) + 1)
+            if (shot.groupId != null) {
+                shots.update(alone)
+            } else if (rest.isNotEmpty()) {
+                val second = rest.first()
+                shots.update(second.copy(groupId = null, groupChecked = true, position = shot.position, quiz = shot.quiz))
+                shots.moveGroup(shot.id, second.id)
+                shots.update(alone.copy(quiz = QuizState()))
+            }
+        }
+    }
+
+    /**
+     * Hängt ein Bild an die Gruppe von [first] an und verschiebt es dafür nötigenfalls in deren Sprache.
+     *
+     * @param text ersetzt den gelesenen Text, etwa bei einer Wörterbuchseite
+     */
+    internal suspend fun join(shot: Shot, first: Long, text: String? = null) = db.withTransaction {
+        val head = shots.byId(first)?.takeIf { it.status == ShotStatus.ACTIVE && it.groupId == null } ?: return@withTransaction
+        val language = head.language ?: return@withTransaction
+        if (shot.id == head.id) return@withTransaction
+        if (shot.status != ShotStatus.ACTIVE || shot.language != language) place(shot, language)
+        val placed = shots.byId(shot.id) ?: return@withTransaction
+        shots.update(
+            placed.copy(
+                groupId = head.id, groupChecked = true, quiz = QuizState(),
+                text = text ?: placed.text, searchText = text?.let(TextKey::of) ?: placed.searchText,
+            ),
+        )
+        shots.moveGroup(placed.id, head.id)
+        val isOnRoll = head.quiz.onLearnRoll || placed.quiz.onLearnRoll
+        val quiz = if (head.quiz.rating == null) placed.quiz else head.quiz
+        shots.update(head.copy(quiz = quiz.copy(onLearnRoll = isOnRoll && !quiz.isReady)))
+    }
+
+    /** Ist das erste Bild einer Gruppe weg, übernimmt das nächste seinen Platz und den Lernstand. */
+    internal suspend fun mendGroups() = db.withTransaction {
+        for ((key, rest) in shots.orphans().groupBy { it.groupId to it.language }) {
+            val (old, language) = key
+            val head = old?.let { shots.byId(it) }
+            if (head?.groupId != null && head.language == language && head.status == ShotStatus.ACTIVE) {
+                shots.moveGroup(head.id, head.groupId)
+                continue
+            }
+            val inherits = head != null && head.language == language && head.status != ShotStatus.ACTIVE
+            val first = rest.first()
+            val position = if (inherits) head!!.position else first.position
+            shots.update(first.copy(groupId = null, position = position, quiz = if (inherits) head!!.quiz else QuizState()))
+            rest.drop(1).forEach { shots.update(it.copy(groupId = first.id)) }
+            if (inherits) db.state().replaceItem(head!!.id, first.id)
+        }
     }
 
     // --- Papierkorb ---
 
     suspend fun trash(ids: List<Long>): Outcome = forEachShot(ids) { shot ->
         if (shot.status == ShotStatus.TRASHED) return@forEachShot
-        val target = FileMover.move(shot.file, folders.trashFolder(folders.rootOf(shot.file, extraFolders())))
+        val target = FileMover.move(shot.file, folders.trashFolder(folders.rootOf(shot.file, folderChoice())))
         shots.update(shot.copy(path = target.path, status = ShotStatus.TRASHED, trashedAt = clock()))
         tellGallery(shot.file, target)
     }
@@ -126,7 +213,7 @@ class Library(
     /** Holt Bilder an ihren alten Platz in der Lernreihe zurück. */
     suspend fun restore(ids: List<Long>): Outcome = forEachShot(ids) { shot ->
         if (shot.status != ShotStatus.TRASHED) return@forEachShot
-        val root = folders.rootOf(shot.file, extraFolders())
+        val root = folders.rootOf(shot.file, folderChoice())
         val folder = shot.language?.let { folders.languageFolder(root, it) } ?: root
         val target = FileMover.move(shot.file, folder)
         val status = if (shot.language != null) ShotStatus.ACTIVE else ShotStatus.UNSURE
@@ -190,13 +277,13 @@ class Library(
     }
 
     suspend fun setNote(id: Long, note: String) = exclusively {
-        shots.byId(id)?.let { shots.update(it.copy(note = note.trim())) }
+        db.withTransaction { shots.byId(id)?.let { shots.update(it.copy(note = note.trim())) } }
     }
 
     suspend fun setText(id: Long, text: String) = exclusively {
         val clean = text.lines().map { it.trim() }.filter { it.isNotEmpty() }.joinToString("\n")
-        shots.byId(id)?.let {
-            shots.update(it.copy(text = clean, searchText = TextKey.of(clean), textIsEdited = true))
+        db.withTransaction {
+            shots.byId(id)?.let { shots.update(it.copy(text = clean, searchText = TextKey.of(clean), textIsEdited = true)) }
         }
     }
 
@@ -212,7 +299,7 @@ class Library(
             try {
                 write(part)
                 val modified = shot.file.lastModified()
-                val trash = folders.trashFolder(folders.rootOf(shot.file, extraFolders()))
+                val trash = folders.trashFolder(folders.rootOf(shot.file, folderChoice()))
                 val old = FileMover.move(shot.file, trash)
                 val name = shot.file.nameWithoutExtension + "." + extension
                 val target = try {
@@ -225,7 +312,7 @@ class Library(
                 db.withTransaction {
                     shots.update(shot.copy(path = target.path, sizeBytes = target.length(), modifiedAt = modified))
                     shots.insert(
-                        shot.copy(id = 0, path = old.path, status = ShotStatus.TRASHED, trashedAt = clock(), memory = null),
+                        shot.copy(id = 0, path = old.path, status = ShotStatus.TRASHED, trashedAt = clock(), quiz = QuizState(), groupId = null),
                     )
                 }
                 tellGallery(shot.file, target)
@@ -249,8 +336,8 @@ class Library(
                 shots.insert(
                     shot.copy(
                         id = 0, path = target.path, position = shot.language?.let { shots.lastPosition(it) + 1 } ?: 0,
-                        modifiedAt = target.lastModified(), sizeBytes = target.length(), memory = null, seenAt = null,
-                        originalPath = null,
+                        modifiedAt = target.lastModified(), sizeBytes = target.length(), quiz = QuizState(), seenAt = null,
+                        originalPath = null, groupId = null, groupChecked = true,
                     ),
                 ).also { shots.keepApart(listOf(KeptApart(id, it))) }
             }
@@ -276,8 +363,11 @@ class Library(
                     val kept = known[ids.first()] ?: continue
                     val all = ids.mapNotNull(known::get)
                     val notes = all.map { it.note }.filter { it.isNotEmpty() }.distinct()
-                    val memory = all.mapNotNull { it.memory }.maxByOrNull { it.ratedAt }
-                    shots.update(kept.copy(memory = memory, note = notes.joinToString("\n")))
+                    val latest = all.map { it.quiz }.filter { it.rating != null }.maxByOrNull { it.ratedAt ?: 0 } ?: kept.quiz
+                    val isOnRoll = !latest.isReady && all.any { it.quiz.onLearnRoll }
+                    shots.update(kept.copy(quiz = latest.copy(onLearnRoll = isOnRoll), note = notes.joinToString("\n")))
+                    // Nachgeschlagenes hängt danach an dem Bild, das bleibt.
+                    for (id in ids - kept.id) shots.moveGroup(id, kept.groupId ?: kept.id)
                     spare += ids - kept.id
                 }
             }
@@ -304,6 +394,7 @@ class Library(
                 }
             }
         }
+        mendGroups()
         flushGallery()
         Outcome(done, failed)
     }
@@ -322,6 +413,7 @@ class Library(
 
     companion object {
         const val TRASH_DAYS = 30L
+        private val UNSORTED = setOf(ShotStatus.NEW, ShotStatus.UNSURE, ShotStatus.IGNORED)
         private const val BUNDLE = 25
         private const val MISSING_DAYS = 90L
         private const val DAY = 24 * 60 * 60 * 1000L
